@@ -1,0 +1,14 @@
+# 调试截图与中间产物
+shots/
+_baseline.html
+_build.html
+_labtest.html
+_tmpltest.html
+
+# 工具临时产物
+tools/_*.py
+node_modules/
+
+# 系统
+.DS_Store
+Thumbs.db

@@ -1,0 +1,1459 @@
+/* main.js — 场景、相机、交互、主循环（氯气的实验室制备与性质验证） */
+(function () {
+  "use strict";
+  var AF = window.AF;
+  var G = AF.G, H = AF.H;
+  var canvas = document.getElementById("view");
+  var failEl = document.getElementById("fail");
+  function $(id) { return document.getElementById(id); }
+
+  var renderer;
+  try {
+    renderer = new THREE.WebGLRenderer({
+      canvas: canvas, antialias: true, alpha: true,
+      powerPreference: "high-performance"
+    });
+  } catch (err) {
+    failEl.hidden = false;
+    return;
+  }
+  if (!renderer.capabilities.isWebGL2) {
+    failEl.hidden = false;
+    return;
+  }
+
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.outputEncoding = THREE.sRGBEncoding;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 0.94;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.setClearAlpha(0);
+  AF.aniso = renderer.capabilities.getMaxAnisotropy();
+
+  /* ------------------------------------------------------------- scene */
+  var scene = new THREE.Scene();
+  scene.environment = AF.buildEnv(renderer);
+
+  var camera = new THREE.PerspectiveCamera(34, 1, 0.6, 3000);
+
+  var M = AF.buildMaterials();
+  var lab = AF.buildLab(scene, M);
+  var vfx = AF.VFX.build(scene, M, lab);
+  var sim = new AF.Sim();
+
+  /* ------------------------------------------------ 背景通道（玻璃折射） */
+  // three.js 的 transmission 会把所有透明/透射物体排除在背景之外，
+  // 瓶内的导管、活塞会整根消失。这里改为自建通道：只隐藏玻璃器皿本身，
+  // 其余物体（含瓶内透明件与液体）全部渲染进去，再在玻璃着色器里做屏幕空间采样。
+  var bgSize = new THREE.Vector2();
+  var bgTarget = new THREE.WebGLRenderTarget(720, 450, {
+    minFilter: THREE.LinearFilter,
+    magFilter: THREE.LinearFilter,
+    format: THREE.RGBAFormat,
+    depthBuffer: true,
+    stencilBuffer: false
+  });
+  bgTarget.texture.encoding = THREE.sRGBEncoding;
+  AF.refr.tex.value = bgTarget.texture;
+  AF.refr.amount.value = 0.38;   // 屏幕空间折射：0=关，0.35~0.45 是甜点；?refr=0 可关闭
+
+  function sizeBgTarget() {
+    renderer.getDrawingBufferSize(bgSize);
+    var w = Math.max(64, Math.floor(bgSize.x * 0.5));
+    var h = Math.max(64, Math.floor(bgSize.y * 0.5));
+    if (bgTarget.width !== w || bgTarget.height !== h) bgTarget.setSize(w, h);
+    AF.refr.res.value.set(bgSize.x, bgSize.y);
+  }
+
+  /* ------------------------------------------------------------- lights */
+  var key = new THREE.DirectionalLight(0xfff5ea, 2.30);
+  key.position.set(62, 98, 68);
+  key.target.position.set(-4, 20, 0);
+  key.castShadow = true;
+  key.shadow.mapSize.set(2048, 2048);
+  key.shadow.camera.left = -78;
+  key.shadow.camera.right = 62;
+  key.shadow.camera.top = 60;
+  key.shadow.camera.bottom = -34;
+  key.shadow.camera.near = 30;
+  key.shadow.camera.far = 280;
+  key.shadow.bias = -0.0009;
+  key.shadow.normalBias = 0.035;
+  key.shadow.radius = 2.2;
+  scene.add(key, key.target);
+
+  var fill = new THREE.DirectionalLight(0xd8e6ff, 0.26);
+  fill.position.set(-74, 48, 42);
+  scene.add(fill);
+
+  var rim = new THREE.DirectionalLight(0xcfe0ff, 1.15);
+  rim.position.set(-10, 40, -86);
+  scene.add(rim);
+
+  /* ------------------------------------------------------------ picking */
+  // 代理体挂在被拾取的物体下面，物体一动代理跟着走（拖拽、倒药、装配都跟得上）
+  var pickList = [];
+  function addProxy(parent, geo, x, y, z, id, penalty) {
+    var m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ visible: false }));
+    m.position.set(x, y, z);
+    m.userData.pick = id;
+    m.userData.penalty = penalty || 0;
+    parent.add(m);
+    pickList.push(m);
+    return m;
+  }
+
+  // 铁架台
+  addProxy(lab.stand, new THREE.CylinderGeometry(1.1, 1.1, 55, 10), G.rodX, 29.0, 0, "stand", 4);
+  addProxy(lab.stand, new THREE.BoxGeometry(G.baseW, 2.2, G.baseD), G.baseCX, 1.1, 0, "stand", 6);
+  addProxy(lab.stand, new THREE.CylinderGeometry(5.6, 5.6, 0.9, 20), G.flaskX, H.ringY, 0, "stand", 7);
+  addProxy(lab.stand, new THREE.BoxGeometry(11.5, 2.0, 2.0), (G.rodX + G.flaskX) / 2, H.clampY, 0, "stand", 5);
+
+  // 圆底烧瓶（原点 = 球底）
+  addProxy(lab.flask, new THREE.SphereGeometry(5.4, 14, 12), 0, AF.FLASK_BULB.CY, 0, "flask", 6);
+  addProxy(lab.flask, new THREE.CylinderGeometry(1.5, 1.5, 7.0, 12), 0, 14.6, 0, "flask", 6);
+
+  // 双孔橡胶塞
+  addProxy(lab.stopper, new THREE.CylinderGeometry(1.7, 1.7, 3.0, 12), 0, 1.35, 0, "stopper", 3);
+
+  // 分液漏斗（原点 = 下端尖口）+ 活塞手柄
+  addProxy(lab.sep, new THREE.CylinderGeometry(3.3, 3.3, 14.5, 14), 0, 15.8, 0, "sep", 4);
+  addProxy(lab.sep, new THREE.CylinderGeometry(0.9, 0.9, 9.2, 10), 0, 4.6, 0, "sep", 3);
+  addProxy(lab.sep.userData.handle, new THREE.SphereGeometry(1.15, 10, 8), 0, 0, 0, "cock", 0);
+
+  // 导气管（几何体用世界坐标，组原点在原点）
+  addProxy(lab.delivery, new THREE.CylinderGeometry(0.7, 0.7, 7.6, 10), G.flaskX + 0.74, 31.1, 0, "delivery", 3);
+  var dh = new THREE.CylinderGeometry(0.7, 0.7, 6.6, 10);
+  dh.rotateZ(Math.PI / 2);
+  addProxy(lab.delivery, dh, G.flaskX + 3.87, 34.8, 0, "delivery", 3);
+
+  // 酒精灯 / 灯帽
+  addProxy(lab.lamp, new THREE.CylinderGeometry(3.8, 3.8, 9.2, 16), 0, 4.6, 0, "lamp", 5);
+  addProxy(lab.lampCap, new THREE.CylinderGeometry(1.8, 1.8, 2.2, 12), 0, 1.0, 0, "lampCap", 4);
+
+  // 洗气瓶 / 集气瓶 / 性质验证瓶 / 烧杯 / 倒扣漏斗
+  [lab.wash1, lab.wash2].forEach(function (o) {
+    addProxy(o, new THREE.CylinderGeometry(3.7, 3.7, 13.4, 16), 0, 6.7, 0, o.userData.pick, 8);
+  });
+  [lab.collect, lab.prop].forEach(function (o) {
+    addProxy(o, new THREE.CylinderGeometry(3.95, 3.95, 12.8, 16), 0, 6.4, 0, o.userData.pick, 8);
+  });
+  addProxy(lab.beaker, new THREE.CylinderGeometry(4.3, 4.3, 9.8, 16), 0, 4.9, 0, "beaker", 8);
+  addProxy(lab.funnel, new THREE.CylinderGeometry(3.4, 3.4, 5.2, 16), 0, 2.6, 0, "funnel", 3);
+  addProxy(lab.funnel, new THREE.CylinderGeometry(0.7, 0.7, 5.2, 10), 0, 7.2, 0, "funnel", 3);
+
+  // 白纸板 / 表面皿
+  addProxy(lab.card, new THREE.BoxGeometry(9.6, 11.6, 0.5), 0, 5.8, 0, "card", 7);
+  addProxy(lab.dish, new THREE.CylinderGeometry(4.8, 4.8, 1.4, 18), 0, 0.7, 0, "dish", 6);
+
+  // 试剂瓶（组已放大 1.25，代理用局部坐标）
+  addProxy(lab.hcl, new THREE.CylinderGeometry(2.2, 2.2, 10.4, 14), 0, 5.2, 0, "hcl", 6);
+  addProxy(lab.mno2, new THREE.CylinderGeometry(2.2, 2.2, 9.4, 14), 0, 4.7, 0, "mno2", 6);
+
+  // 分液漏斗的磨口玻璃塞（几何已下移、绕 z 转 90° 平放）
+  addProxy(lab.sepStopper, new THREE.SphereGeometry(1.25, 10, 8), 0, -1.1, 0, "sepStopper", 4);
+
+  // 集气瓶三通侧口的橡胶帽
+  addProxy(lab.collect.userData.cap, new THREE.SphereGeometry(0.85, 10, 8), 0, 0, 0, "ventcap", 0);
+
+  // 试纸 / 布条：penalty 0，直接点它们时优先命中
+  ["dry", "wet", "ki", "litmus", "full", "spare"].forEach(function (k) {
+    var s = lab.strips[k];
+    if (s) addProxy(s, new THREE.BoxGeometry(1.3, 4.7, 0.5), 0, 0, 0, s.userData.pick, 0);
+  });
+
+  var raycaster = new THREE.Raycaster();
+  var ndc = new THREE.Vector2();
+  var _plane = new THREE.Plane();
+  var _ghit = new THREE.Vector3();
+  var _up = new THREE.Vector3(0, 1, 0);
+
+  function groundPoint(cx, cy, y) {
+    ndc.x = (cx / window.innerWidth) * 2 - 1;
+    ndc.y = -(cy / window.innerHeight) * 2 + 1;
+    raycaster.setFromCamera(ndc, camera);
+    _plane.set(_up, -y);
+    if (raycaster.ray.intersectPlane(_plane, _ghit)) return _ghit;
+    _ghit.set(0, y, 0);
+    return _ghit;
+  }
+
+  function pick(clientX, clientY) {
+    ndc.x = (clientX / window.innerWidth) * 2 - 1;
+    ndc.y = -(clientY / window.innerHeight) * 2 + 1;
+    raycaster.setFromCamera(ndc, camera);
+    var hits = raycaster.intersectObjects(pickList, false);
+    var best = null, bestScore = Infinity;
+    for (var i = 0; i < hits.length; i++) {
+      var o = hits[i].object;
+      if (o.userData.off) continue;
+      var sc = hits[i].distance + (o.userData.penalty || 0);
+      if (sc < bestScore) { bestScore = sc; best = o.userData.pick; }
+    }
+    return best;
+  }
+
+  var NAME = {
+    stand: "铁架台", flask: "圆底烧瓶", stopper: "双孔橡胶塞", sep: "分液漏斗",
+    cock: "分液漏斗活塞", delivery: "导气管", lamp: "酒精灯", lampCap: "酒精灯帽",
+    wash1: "洗气瓶①（饱和食盐水）", wash2: "洗气瓶②（浓硫酸）",
+    collect: "集气瓶", prop: "性质验证瓶", beaker: "烧杯（NaOH 溶液）",
+    funnel: "倒扣漏斗", card: "白纸板", dish: "表面皿", hcl: "浓盐酸", mno2: "二氧化锰",
+    sepStopper: "分液漏斗玻璃塞", ventcap: "三通侧口橡胶帽",
+    "strip-dry": "干燥有色布条", "strip-wet": "湿润有色布条",
+    "strip-ki": "湿润淀粉-KI 试纸", "strip-litmus": "湿润蓝色石蕊试纸",
+    fulltest: "验满用淀粉-KI 试纸", spare: "备用石蕊试纸"
+  };
+  // 拾取 id → 说明卡 id
+  var INFO_OF = { cock: "sep", sepStopper: "sep", ventcap: "collect", lampCap: "lampCap" };
+
+  /* -------------------------------------------------------------- labels */
+  var LABELS = [
+    { id: "stand",    text: "铁架台",               a: [-60.0, 44.0, 0],  side: "left",  dy: 0 },
+    { id: "sep",      text: "分液漏斗",             a: [-52.5, 45.0, 0],  side: "left",  dy: 0 },
+    { id: "flask",    text: "圆底烧瓶",             a: [-53.0, 21.0, 0],  side: "left",  dy: 0 },
+    { id: "lamp",     text: "酒精灯",               a: [-51.5, 5.5, 0],   side: "left",  dy: 0 },
+    { id: "delivery", text: "导气管",               a: [-40.5, 36.4, 0],  side: "right", dy: -6 },
+    { id: "wash1",    text: "洗气瓶① 饱和食盐水",   a: [-24.5, 17.2, 0],  side: "right", dy: -4 },
+    { id: "wash2",    text: "洗气瓶② 浓硫酸",       a: [-5.5, 17.2, 0],   side: "right", dy: -4 },
+    { id: "collect",  text: "集气瓶",               a: [13.5, 17.2, 0],   side: "right", dy: -4 },
+    { id: "prop",     text: "性质验证瓶",           a: [32.5, 17.2, 0],   side: "right", dy: -4 },
+    { id: "beaker",   text: "NaOH 溶液",            a: [45.6, 12.6, 0],   side: "left",  dy: 0 },
+    { id: "hcl",      text: "浓盐酸",               a: [-16.0, 14.6, 13], side: "right", dy: 0 },
+    { id: "mno2",     text: "二氧化锰",             a: [3.0, 13.4, 13],   side: "right", dy: 0 },
+    { id: "dish",     text: "表面皿",               a: [33.6, 1.6, 16],   side: "right", dy: 0 }
+  ];
+  var LABEL_BIND = {
+    stand: lab.stand, flask: lab.flask, sep: lab.sep, lamp: lab.lamp,
+    delivery: lab.delivery, wash1: lab.wash1, wash2: lab.wash2,
+    collect: lab.collect, prop: lab.prop, beaker: lab.beaker,
+    hcl: lab.hcl, mno2: lab.mno2, dish: lab.dish
+  };
+  var labelBox = $("labels");
+  var labelEls = LABELS.map(function (L) {
+    var d = document.createElement("div");
+    d.className = "lab";
+    d.innerHTML = "<i></i><span>" + L.text + "</span>";
+    if (L.side === "left") {
+      d.style.flexDirection = "row-reverse";
+      d.style.transform = "translate(-100%, -50%)";
+    } else {
+      d.style.transform = "translate(0, -50%)";
+    }
+    labelBox.appendChild(d);
+    return d;
+  });
+  var LABEL_OBJ = {};
+  Object.keys(LABEL_BIND).forEach(function (k) {
+    var o = LABEL_BIND[k];
+    if (o) LABEL_OBJ[k] = { obj: o, home: o.position.clone() };
+  });
+  var _v = new THREE.Vector3();
+  var _v2 = new THREE.Vector3();
+
+  var LABEL_BLOCK = [];
+  function measureBlocks() {
+    LABEL_BLOCK = [];
+    ["rail-right", "rail-left", "actions", "info"].forEach(function (id) {
+      var e = document.getElementById(id);
+      if (!e) return;
+      var r = e.getBoundingClientRect();
+      if (r.width > 2 && r.height > 2) LABEL_BLOCK.push(r);
+    });
+  }
+
+  function updateLabels() {
+    var w = window.innerWidth, h = window.innerHeight;
+    for (var i = 0; i < LABELS.length; i++) {
+      var L = LABELS[i], el = labelEls[i];
+      var ax = L.a[0], ay = L.a[1], az = L.a[2];
+      var lo = LABEL_OBJ[L.id];
+      if (lo) {                                  // 物体移动多少，标注跟多少
+        ax += lo.obj.position.x - lo.home.x;
+        ay += lo.obj.position.y - lo.home.y;
+        az += lo.obj.position.z - lo.home.z;
+      }
+      if (AF.Assembly) {
+        var pr = AF.Assembly.get(L.id);
+        if (pr && !pr.placed && pr.obj) {         // 还在台面上：标在零件上方
+          var bb = new THREE.Box3().setFromObject(pr.obj);
+          bb.getCenter(_v2);
+          ax = _v2.x; ay = bb.max.y + 1.4; az = _v2.z;
+        }
+      }
+      _v.set(ax, ay, az).project(camera);
+      if (_v.z > 1) { el.style.display = "none"; continue; }
+      var px = (_v.x * 0.5 + 0.5) * w, py = (-_v.y * 0.5 + 0.5) * h + L.dy;
+      var lw = L.text.length * 10.8 + 12;
+      var x0 = L.side === "left" ? px - lw : px, x1 = L.side === "left" ? px : px + lw;
+      var blocked = false;
+      for (var b = 0; b < LABEL_BLOCK.length; b++) {
+        var R = LABEL_BLOCK[b];
+        if (x1 > R.left - 6 && x0 < R.right + 6 && py > R.top - 6 && py < R.bottom + 6) { blocked = true; break; }
+      }
+      if (blocked) { el.style.display = "none"; continue; }
+      el.style.display = "";
+      el.style.left = px + "px";
+      el.style.top = py + "px";
+    }
+  }
+
+  /* -------------------------------------------------------------- camera */
+  var VIEWS = {
+    overview: { az: 0, pol: 1.30, dist: 140, tx: 8, ty: 23, tz: 0 },
+    parts:    { az: 0, pol: 1.12, dist: 158, tx: 6, ty: 16, tz: 10 },
+    flask:    { az: 0.20, pol: 1.34, dist: 100, tx: -44, ty: 26, tz: 0 },
+    collect:  { az: 0.10, pol: 1.34, dist: 60, tx: 13, ty: 9, tz: 0 },
+    prop:     { az: -0.06, pol: 1.34, dist: 60, tx: 31, ty: 9, tz: 0 },
+    tail:     { az: -0.18, pol: 1.34, dist: 58, tx: 49, ty: 7, tz: 0 }
+  };
+  var cam = { az: 0, pol: 1.30, dist: 140, tx: 8, ty: 23, tz: 0 };
+  var goal = { az: 0, pol: 1.30, dist: 140, tx: 8, ty: 23, tz: 0 };
+
+  if (AF.Assembly) AF.Assembly.init(lab);
+
+  // 视角记忆：拖到自己想要的角度，下次打开保持不变（只在装置已搭好时用）
+  var CAM_KEY = "af-cam-cl2";
+  try {
+    var _saved = JSON.parse(localStorage.getItem(CAM_KEY) || "null");
+    if (_saved && (!AF.Assembly || AF.Assembly.isComplete())) {
+      Object.keys(_saved).forEach(function (k) {
+        if (k in goal && typeof _saved[k] === "number" && isFinite(_saved[k])) {
+          goal[k] = _saved[k]; cam[k] = _saved[k];
+        }
+      });
+    }
+  } catch (e) {}
+
+  function saveCam() {
+    try {
+      localStorage.setItem(CAM_KEY, JSON.stringify({
+        az: goal.az, pol: goal.pol, dist: goal.dist,
+        tx: goal.tx, ty: goal.ty, tz: goal.tz
+      }));
+    } catch (e) {}
+  }
+
+  function applyCamera() {
+    var sp = Math.sin(cam.pol), cp = Math.cos(cam.pol);
+    camera.position.set(
+      cam.tx + cam.dist * sp * Math.sin(cam.az),
+      cam.ty + cam.dist * cp,
+      cam.tz + cam.dist * sp * Math.cos(cam.az)
+    );
+    camera.lookAt(cam.tx, cam.ty, cam.tz);
+  }
+
+  function stepCamera(dt) {
+    var k = 1 - Math.exp(-9 * dt);
+    cam.az += (goal.az - cam.az) * k;
+    cam.pol += (goal.pol - cam.pol) * k;
+    cam.dist += (goal.dist - cam.dist) * k;
+    cam.tx += (goal.tx - cam.tx) * k;
+    cam.ty += (goal.ty - cam.ty) * k;
+    cam.tz += (goal.tz - cam.tz) * k;
+    applyCamera();
+  }
+
+  function jumpTo(v) {
+    cam.az = v.az; cam.pol = v.pol; cam.dist = v.dist;
+    cam.tx = v.tx; cam.ty = v.ty; cam.tz = v.tz;
+    goal.az = v.az; goal.pol = v.pol; goal.dist = v.dist;
+    goal.tx = v.tx; goal.ty = v.ty; goal.tz = v.tz;
+    applyCamera();
+  }
+
+  /* ------------------------------------------------------------ controls */
+  // 只有还没装到位的零件可以拖
+  var DRAGGABLE = {};
+  if (AF.Assembly) {
+    AF.Assembly.parts.forEach(function (p) {
+      DRAGGABLE[p.id] = p.obj;
+      p.obj.userData.radius = p.obj.userData.radius || 4;
+    });
+  }
+
+  var pointers = {};
+  var drag = { active: false, mode: "", x: 0, y: 0, moved: 0, t: 0, id: null, obj: null, planeY: 0, off: new THREE.Vector3() };
+  var pinch = { dist: 0 };
+  var hoverId = null, hoverX = 0, hoverY = 0, hoverDirty = false;
+
+  function pointerCount() { return Object.keys(pointers).length; }
+
+  canvas.addEventListener("pointerdown", function (e) {
+    if (AF.Demo && AF.Demo.active) { AF.Demo.togglePause(); return; }
+    if (AF.Sound && !AF.Sound.ready) AF.Sound.init();
+    pointers[e.pointerId] = { x: e.clientX, y: e.clientY };
+    canvas.setPointerCapture && canvas.setPointerCapture(e.pointerId);
+    if (pointerCount() === 2) {
+      var ks = Object.keys(pointers);
+      var a = pointers[ks[0]], b = pointers[ks[1]];
+      pinch.dist = Math.hypot(a.x - b.x, a.y - b.y);
+      drag.active = false;
+      return;
+    }
+    if (pointerCount() > 2) return;
+    drag.active = true;
+    drag.id = e.pointerId;
+    drag.x = e.clientX; drag.y = e.clientY;
+    drag.moved = 0;
+    drag.t = performance.now();
+    var moveObj = null;
+    if (e.button === 0 && !e.shiftKey && !pour.active) {
+      var hid = pick(e.clientX, e.clientY);
+      if (hid && DRAGGABLE[hid]) {
+        var ap = AF.Assembly.get(hid);
+        if (ap && !ap.placed) moveObj = DRAGGABLE[hid];
+      }
+    }
+    if (moveObj) {
+      drag.mode = "move";
+      drag.obj = moveObj;
+      drag.planeY = moveObj.position.y;
+      var gp = groundPoint(e.clientX, e.clientY, drag.planeY);
+      drag.off.set(gp.x - moveObj.position.x, 0, gp.z - moveObj.position.z);
+      HAND.part(moveObj);
+      if (AF.Sound) AF.Sound.clink(0.08);
+    } else {
+      drag.obj = null;
+      drag.mode = (e.button === 2 || e.shiftKey) ? "pan" : "orbit";
+    }
+    canvas.classList.add("grabbing");
+  });
+
+  canvas.addEventListener("pointermove", function (e) {
+    if (pointers[e.pointerId]) { pointers[e.pointerId].x = e.clientX; pointers[e.pointerId].y = e.clientY; }
+
+    if (pointerCount() === 2) {
+      var ks = Object.keys(pointers);
+      var a = pointers[ks[0]], b = pointers[ks[1]];
+      var d = Math.hypot(a.x - b.x, a.y - b.y);
+      if (pinch.dist > 0) goal.dist = AF.clamp(goal.dist * (pinch.dist / d), 44, 240);
+      pinch.dist = d;
+      return;
+    }
+
+    if (drag.active && e.pointerId === drag.id && drag.mode === "move" && drag.obj) {
+      var mp = groundPoint(e.clientX, e.clientY, drag.planeY);
+      drag.obj.position.x = AF.clamp(mp.x - drag.off.x, -78, 78);
+      drag.obj.position.z = AF.clamp(mp.z - drag.off.z, -44, 34);
+      drag.moved += 2;
+      return;
+    }
+
+    if (drag.active && e.pointerId === drag.id) {
+      var dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+      drag.moved += Math.abs(dx) + Math.abs(dy);
+      drag.x = e.clientX; drag.y = e.clientY;
+      if (drag.mode === "orbit") {
+        goal.az -= dx * 0.0055;
+        goal.pol = AF.clamp(goal.pol - dy * 0.0042, 0.70, 1.62);
+      } else {
+        var s = goal.dist * 0.0016;
+        var right = new THREE.Vector3().setFromMatrixColumn(camera.matrix, 0);
+        var up = new THREE.Vector3().setFromMatrixColumn(camera.matrix, 1);
+        goal.tx -= (right.x * dx + up.x * dy) * s;
+        goal.ty -= (right.y * dx + up.y * dy) * s;
+        goal.tz -= (right.z * dx + up.z * dy) * s;
+        goal.tx = AF.clamp(goal.tx, -60, 60);
+        goal.ty = AF.clamp(goal.ty, 2, 50);
+        goal.tz = AF.clamp(goal.tz, -22, 22);
+      }
+      return;
+    }
+
+    hoverX = e.clientX; hoverY = e.clientY; hoverDirty = true;
+  });
+
+  function endPointer(e) {
+    if (drag.mode === "orbit" || drag.mode === "pan") saveCam();
+    var wasClick = drag.active && e.pointerId === drag.id &&
+      drag.moved < 7 && performance.now() - drag.t < 520;
+    delete pointers[e.pointerId];
+    if (pointerCount() < 2) pinch.dist = 0;
+    if (e.pointerId === drag.id) {
+      if (drag.mode === "move") HAND.off();
+      if (drag.mode === "move" && drag.obj && drag.obj.userData.asm && AF.Assembly) {
+        var res = AF.Assembly.drop(drag.obj.userData.asm);
+        if (AF.toast) {
+          if (res === "need:flask") AF.toast("先把圆底烧瓶放到石棉网上");
+          else if (res === "need:stopper") AF.toast("先塞上双孔橡胶塞");
+          else if (res === "need:beaker") AF.toast("先放好尾气吸收的烧杯");
+          else if (res === "far") AF.toast("再靠近一点，靠近目标位置会自动吸附");
+          else if (res === "removed") AF.toast("已拆下");
+        }
+        if (AF.Modes) AF.Modes.record("place", res === "ok");
+      }
+      drag.active = false; drag.id = null; drag.obj = null;
+    }
+    canvas.classList.remove("grabbing");
+    if (wasClick) onClick(e.clientX, e.clientY);
+  }
+  canvas.addEventListener("pointerup", endPointer);
+  canvas.addEventListener("pointercancel", endPointer);
+  canvas.addEventListener("pointerleave", function (e) {
+    delete pointers[e.pointerId];
+    if (Object.keys(pointers).length === 0) { drag.active = false; drag.id = null; drag.obj = null; pinch.dist = 0; }
+    hoverId = null; hoverDirty = false;
+    canvas.classList.remove("pointing");
+    AF.UI.tag(0, 0, null);
+  });
+  canvas.addEventListener("contextmenu", function (e) { e.preventDefault(); });
+  canvas.addEventListener("wheel", function (e) {
+    e.preventDefault();
+    goal.dist = AF.clamp(goal.dist * (1 + e.deltaY * 0.0011), 44, 240);
+  }, { passive: false });
+  canvas.addEventListener("pointermove", function () {
+    if (!drag.active) canvas.classList.add("pointing");
+  });
+
+  /* ---------------------------------------------------------- interaction */
+  function onClick(x, y) {
+    var id = pick(x, y);
+    if (!id) return;
+    if (id === "cock") doCock();
+    else if (id === "lamp") doLamp();
+    else if (id === "hcl") startPour("hcl");
+    else if (id === "mno2") startPour("mno2");
+    else if (id === "fulltest" || id === "ventcap") doTest();
+  }
+
+  function onDblClick(x, y) {
+    var id = pick(x, y);
+    if (!id) return;
+    AF.UI.showInfo(INFO_OF[id] || id);
+  }
+  canvas.addEventListener("dblclick", function (e) { onDblClick(e.clientX, e.clientY); });
+
+  /* ------------------------------------------------------------ 倒药动作 */
+  function seg(t, a, b) {
+    var k = AF.clamp((t - a) / (b - a), 0, 1);
+    return k * k * (3 - 2 * k);
+  }
+
+  var LIFT_IDS = ["stopper", "sep", "delivery"];
+  var LIFT_H = 15;
+
+  /* ---------------------------------------------------------------- 手 */
+  // 每种操作一种握法：握瓶（wrap）、捏试纸/火柴（pinch）、拧旋塞（key）
+  var V3 = THREE.Vector3;
+  var matchProp = (function () {
+    var g = new THREE.Group();
+    var stick = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.10, 0.10, 3.4, 8),
+      new THREE.MeshStandardMaterial({ color: AF.lin(0xc8a56e), roughness: 0.85, metalness: 0 }));
+    stick.position.y = 1.7;
+    g.add(stick);
+    var head = new THREE.Mesh(
+      new THREE.SphereGeometry(0.26, 12, 10),
+      new THREE.MeshStandardMaterial({ color: AF.lin(0x3b211c), roughness: 0.55, metalness: 0 }));
+    head.position.y = 3.5;
+    g.add(head);
+    g.traverse(function (o) { if (o.isMesh) o.renderOrder = 71; });
+    return g;
+  })();
+
+  var HAND = {
+    on: function () { return !!(AF.Hand && AF.app.useHand && AF.Hand.isReady()); },
+    // 通用：抓住一件立着的器材（手心贴器材右侧，小臂从右前方伸过来）
+    part: function (obj, hold) {
+      if (!HAND.on()) return;
+      obj.updateMatrixWorld(true);
+      var inv = new THREE.Matrix4().copy(obj.matrixWorld).invert();
+      var c = new THREE.Box3().setFromObject(obj).getCenter(new V3()).applyMatrix4(inv);
+      AF.Hand.grip({
+        obj: obj, center: c,
+        axis: new V3(0, -1, 0),
+        side: new V3(1, 0, 0).transformDirection(inv),
+        forearm: new V3(0.7, 0, 0.71),
+        radius: obj.userData.radius || 2.2,
+        profile: "wrap",
+        hold: hold === undefined ? 1e9 : hold
+      });
+    },
+    // 握试剂瓶：拇指在瓶口一侧，四指从下面兜上来
+    bottle: function (b) {
+      if (!HAND.on()) return;
+      AF.Hand.grip({
+        obj: b, center: new V3(0, 3.9, 0),
+        axis: new V3(0, -1, 0),
+        forearm: new V3(0.7, 0, 0.71),
+        radius: 2.81, profile: "wrap", hold: 1e9
+      });
+    },
+    // 拧分液漏斗活塞：三指捏住手柄
+    cock: function () {
+      if (!HAND.on()) return;
+      AF.Hand.grip({
+        obj: lab.sep.userData.handle, center: new V3(0, 0, 0),
+        axis: new V3(1, 0, 0),
+        forearm: new V3(0.7, 0, 0.71),
+        profile: "key", hold: 1.2
+      });
+    },
+    // 捏试纸：拇指食指夹住上端，试纸垂在下面
+    strip: function () {
+      if (!HAND.on()) return;
+      AF.Hand.grip({
+        obj: lab.strips.full, center: new V3(0, 1.5, 0),
+        axis: new V3(0, 0, 1),
+        forearm: new V3(0.95, 0.3, 0),
+        profile: "pinch", hold: 1e9
+      });
+    },
+    // 捏灯帽
+    cap: function () {
+      if (!HAND.on()) return;
+      AF.Hand.grip({
+        obj: lab.lampCap, center: new V3(0, 0.95, 0),
+        axis: new V3(0, -1, 0),
+        side: new V3(1, 0, 0),
+        forearm: new V3(0.7, 0, 0.71),
+        radius: 1.62, profile: "wrap", hold: 1e9
+      });
+    },
+    // 划火柴点灯芯
+    match: function () {
+      if (!HAND.on()) return;
+      AF.Hand.grip({
+        obj: lab.lamp, center: new V3(0, AF.LAMP_WICK_Y + 0.45, 0),
+        axis: new V3(0, 1, 0),
+        forearm: new V3(0.9, 0.12, 0.42),
+        profile: "pinch",
+        prop: matchProp, reach: new V3(0, 3.5, 0),
+        hold: 0.9
+      });
+    },
+    off: function () { if (AF.Hand && AF.Hand.release) AF.Hand.release(); }
+  };
+
+  var POUR = {
+    hcl: {
+      obj: lab.hcl, guard: "hcl", lift: false, powder: false, fireAt: 1.9,
+      pose: { x: -36.0, y: 58.5, z: 0.0, rz: 1.85 },
+      from: new THREE.Vector3(-45.9, 53.0, 0),
+      to: new THREE.Vector3(-48.24, 51.7, 0),
+      sim: function () { return sim.pourHCl(); }
+    },
+    mno2: {
+      obj: lab.mno2, guard: "mno2", lift: true, powder: true, fireAt: 2.0,
+      pose: { x: -33.0, y: 40.5, z: 0.0, rz: 1.85 },
+      from: new THREE.Vector3(-44.0, 36.2, 0),
+      to: new THREE.Vector3(-47.5, 31.4, 0),
+      sim: function () { return sim.addMnO2(); }
+    }
+  };
+
+  // 试剂瓶的磨口塞：倒药时取下来放在台面上，倒完再塞回去
+  var REAGENT = {};
+  ["hcl", "mno2"].forEach(function (k) {
+    var b = lab[k];
+    var st = b.userData.glassStopper;
+    var prof = b.userData.stopProf;
+    var rest = new THREE.Mesh(st.geometry.clone(), M.groundStopper);
+    rest.geometry.translate(0, -prof[0][1], 0);
+    rest.scale.setScalar(1.25);
+    rest.castShadow = true;
+    rest.visible = false;
+    rest.renderOrder = 31;
+    lab.root.add(rest);
+    var rmax = 0;
+    prof.forEach(function (p) { if (p[0] > rmax) rmax = p[0]; });
+    REAGENT[k] = {
+      bottle: b, stopper: st, rest: rest,
+      home: b.position.clone(), homeRot: b.rotation.clone(),
+      stStart: new THREE.Vector3(b.position.x, prof[0][1] * 1.25, b.position.z),
+      stRest: new THREE.Vector3(b.position.x + (k === "hcl" ? 4.4 : 5.6), rmax * 1.25, b.position.z + 1.3)
+    };
+  });
+
+  var pour = { active: false, kind: "", t: 0, fired: false, snd: false, liftK: 0, cfg: null };
+
+  function startPour(kind) {
+    if (pour.active || leakSeq) return;
+    if ((kind === "mno2" && sim.mno2Added) || (kind === "hcl" && sim.hclAdded)) return;
+    var c = POUR[kind];
+    if (AF.Modes && !AF.Modes.guard(c.guard)) return;
+    pour.active = true; pour.kind = kind; pour.cfg = c;
+    pour.t = 0; pour.fired = false; pour.snd = false; pour.liftK = 0;
+    AF.UI.hideInfo();
+    if (HAND.on()) HAND.bottle(c.obj);
+    if (AF.Sound) AF.Sound.clink(0.07);
+    refreshHint();
+  }
+
+  function endPour() {
+    var R = REAGENT[pour.kind];
+    pour.active = false;
+    pour.liftK = 0;
+    if (R) {
+      R.bottle.position.copy(R.home);
+      R.bottle.rotation.copy(R.homeRot);
+      R.rest.visible = false;
+      R.stopper.visible = true;
+    }
+    LIFT_IDS.forEach(function (id) {
+      var p = AF.Assembly && AF.Assembly.get(id);
+      if (p) { p.obj.position.copy(p.pos); p.obj.rotation.copy(p.rot); }
+    });
+    if (AF.Assembly) AF.Assembly._hoseDirty = true;
+    vfx.setStream(null);
+    if (AF.Sound) AF.Sound.stopPour();
+    HAND.off();
+  }
+
+  function stepPour(dt) {
+    if (!pour.active) return;
+    var c = pour.cfg, R = REAGENT[pour.kind];
+    pour.t += dt;
+    var t = pour.t;
+
+    // 瓶塞：取出 → 放到台面；倒完 → 塞回瓶口
+    var ks = seg(t, 0.0, 0.75) * (1 - seg(t, 3.75, 4.5));
+    R.rest.visible = ks > 0.001;
+    R.stopper.visible = ks <= 0.001;
+    R.rest.position.lerpVectors(R.stStart, R.stRest, ks);
+    R.rest.position.y += Math.sin(Math.PI * ks) * 3.2;
+    R.rest.rotation.z = (Math.PI / 2) * ks;
+
+    // 瓶子：移到倒药位置 → 倒 → 回去
+    var kb = seg(t, 0.6, 1.5) * (1 - seg(t, 3.0, 3.9));
+    var b = R.bottle;
+    b.position.set(
+      AF.lerp(R.home.x, c.pose.x, kb),
+      AF.lerp(R.home.y, c.pose.y, kb) + Math.sin(Math.PI * kb) * 2.6,
+      AF.lerp(R.home.z, c.pose.z, kb));
+    b.rotation.set(0, R.homeRot.y * (1 - kb), c.pose.rz * kb);
+
+    // 加二氧化锰时，瓶口被塞子堵着，先把塞子连同分液漏斗、导气管一起抬起来
+    var kl = c.lift ? seg(t, 0.0, 0.85) * (1 - seg(t, 3.6, 4.5)) : 0;
+    LIFT_IDS.forEach(function (id) {
+      var p = AF.Assembly.get(id);
+      if (p) p.obj.position.y = p.pos.y + LIFT_H * kl;
+    });
+    pour.liftK = kl;
+
+    // 液流 / 粉流
+    if (t > 1.5 && t < 3.0) {
+      vfx.stream.material = c.powder ? M.mno2 : vfx.streamMat;
+      vfx.setStream(c.from, c.to);
+      if (AF.Sound && !pour.snd) { AF.Sound.startPour(c.powder ? 0.05 : 0.10); pour.snd = true; }
+    } else {
+      vfx.setStream(null);
+      if (pour.snd) { AF.Sound.stopPour(); pour.snd = false; }
+    }
+
+    if (!pour.fired && t >= c.fireAt) { pour.fired = true; c.sim(); }
+
+    if (t >= 4.6) { endPour(); refreshHint(); }
+  }
+
+  /* ------------------------------------------------------- 酒精灯帽 / 灯 */
+  // 灯灭时灯帽盖在灯芯上，点灯时先摘下来放到台面
+  var capOff = lab.lampCap.position.clone();
+  var capOn = new THREE.Vector3(lab.lamp.position.x, lab.lamp.position.y + 8.2, lab.lamp.position.z);
+  var capWant = 0, capK = 0;
+  var lampSeq = null;
+
+  /* ------------------------------------------------------------ 检漏动作 */
+  var leakSeq = null, leakRecorded = false, leakWas = false;
+
+  function doLeak() {
+    if (leakSeq || pour.active || lampSeq) return;
+    if (AF.Modes && !AF.Modes.guard("leak")) return;
+    leakRecorded = true;
+    sim.setCock(false);
+    sim.leakMode = true;          // 检漏时升温更快，不必等太久
+    capWant = 1;
+    sim.setLamp(true);
+    leakSeq = { phase: 1, t: 0 };
+    if (AF.Sound) AF.Sound.click();
+    refreshHint();
+  }
+
+  function endLeakHeat() {
+    if (!leakSeq || leakSeq.phase !== 1) return;
+    capWant = 0;
+    sim.setLamp(false);
+    leakSeq.phase = 2; leakSeq.t = 0;
+    refreshHint();
+  }
+
+  function cancelLeak() {
+    if (!leakSeq) return;
+    if (leakSeq.phase === 1 && sim.lampOn) { capWant = 0; sim.setLamp(false); }
+    leakSeq = null;
+  }
+
+  function stepLeak(dt) {
+    if (!leakSeq) return;
+    leakSeq.t += dt;
+    if (leakSeq.phase === 1) {
+      // 演示要自己决定什么时候熄灯（讲到"停止加热"那一刻），所以此时不自动收尾
+      if (AF.app.leakHold ? leakSeq.t > 90 : sim.leakBubbles > 0.85 || leakSeq.t > 9) endLeakHeat();
+    } else if (sim.leakChecked || leakSeq.t > 6) {
+      leakSeq = null;
+      if (AF.Sound) AF.Sound.clink(0.06);
+      refreshHint();
+    }
+  }
+
+  // 手动「点灯微热 → 熄灯」也算完成检漏，同样记一笔
+  function watchLeak() {
+    if (sim.leakChecked && !leakWas) {
+      leakWas = true;
+      if (!leakRecorded && AF.Modes && !AF.Modes.silent) AF.Modes.record("leak", true);
+      leakRecorded = true;
+    } else if (!sim.leakChecked) {
+      leakWas = false;
+    }
+  }
+
+  /* ------------------------------------------------------- 活塞 / 酒精灯 */
+  function doCock(v) {
+    if (pour.active) return;
+    var want = v === undefined ? !sim.cockOpen : !!v;
+    if (want === sim.cockOpen) return;
+    if (AF.Modes && !AF.Modes.guard("cock")) return;
+    sim.setCock(want);
+    HAND.cock();
+    if (AF.Sound) AF.Sound.click();
+    refreshHint();
+  }
+
+  // 点灯：先摘灯帽放到台面，再划火柴凑到灯芯上；熄灯：把灯帽盖回去
+  function doLamp(v) {
+    if (pour.active || lampSeq) return;
+    if (leakSeq) { if (AF.toast) AF.toast("正在检查气密性，请稍候"); return; }
+    var want = v === undefined ? !sim.lampOn : !!v;
+    if (want === sim.lampOn) return;
+    if (AF.Modes && !AF.Modes.guard("lamp")) return;
+    capWant = want ? 1 : 0;
+    lampSeq = { want: want, t: 0, stage: 0 };
+    HAND.cap();
+    if (AF.Sound) AF.Sound.click();
+    refreshHint();
+  }
+
+  function stepLamp(dt) {
+    capK = AF.damp(capK, capWant, 4.2, dt);
+    var e = capK * capK * (3 - 2 * capK);
+    lab.lampCap.position.lerpVectors(capOn, capOff, e);
+    lab.lampCap.position.y += Math.sin(Math.PI * e) * 2.8;
+
+    if (!lampSeq) return;
+    lampSeq.t += dt;
+    if (lampSeq.stage === 0 && lampSeq.t >= 1.05) {
+      if (!lampSeq.want) { sim.setLamp(false); HAND.off(); lampSeq = null; return; }
+      lampSeq.stage = 1;
+      HAND.match();
+    }
+    if (lampSeq.stage === 1 && lampSeq.t >= 1.85) { sim.setLamp(true); lampSeq = null; }
+  }
+
+  /* -------------------------------------------------------------- 验满 */
+  var testK = 0, testWant = 0;
+  var capMesh = lab.collect.userData.cap;
+  var capHome = capMesh.position.clone();
+  var capRest = new THREE.Vector3(AF.COL_HOLE, 0.56, 8.2);     // 集气瓶局部坐标
+  var paper = lab.strips.full;
+  var paperHome = paper.userData.home.clone();
+  var paperHomeRot = paper.userData.homeRot.clone();
+  var paperTarget = new THREE.Vector3(G.collectX + AF.COL_HOLE, 12.4, 5.5);
+
+  function doTest(v) {
+    if (pour.active) return;
+    var want = v === undefined ? !sim.testHeld : !!v;
+    if (want === sim.testHeld) return;
+    if (want) {
+      if (AF.Modes && !AF.Modes.guard("test")) return;
+      if (sim.collectFill < 0.9 && AF.Modes && !AF.Modes.silent) AF.Modes.event("TEST_EARLY");
+    }
+    sim.testHeld = want;
+    testWant = want ? 1 : 0;
+    if (want) HAND.strip(); else HAND.off();
+    if (AF.Sound) AF.Sound.click();
+    refreshHint();
+  }
+
+  function stepTest(dt) {
+    if (AF.Assembly && !AF.Assembly.isComplete()) {
+      testWant = 0;
+      if (sim.testHeld) sim.testHeld = false;
+    }
+    testK = AF.damp(testK, testWant, 7, dt);
+    if (Math.abs(testK - testWant) < 0.002) testK = testWant;
+    var k = testK, e = k * k * (3 - 2 * k);
+    capMesh.position.lerpVectors(capHome, capRest, e);
+    capMesh.position.y += Math.sin(Math.PI * e) * 2.4;
+    capMesh.rotation.x = e * 1.2;
+    paper.position.lerpVectors(paperHome, paperTarget, e);
+    paper.position.y += Math.sin(Math.PI * e) * 5.0;
+    paper.rotation.set(
+      AF.lerp(paperHomeRot.x, 0, e),
+      AF.lerp(paperHomeRot.y, 0, e),
+      AF.lerp(paperHomeRot.z, 0, e));
+  }
+
+  /* ------------------------------------------------------------------ ui */
+  var UI = AF.UI.init();
+  UI.update(sim);
+
+  var btn = {
+    leak: $("btn-leak"), mno2: $("btn-mno2"), hcl: $("btn-hcl"),
+    cock: $("btn-cock"), lamp: $("btn-lamp"), test: $("btn-test"),
+    demo: $("btn-demo"), reset: $("btn-reset")
+  };
+  btn.leak.addEventListener("click", doLeak);
+  btn.mno2.addEventListener("click", function () { startPour("mno2"); });
+  btn.hcl.addEventListener("click", function () { startPour("hcl"); });
+  btn.cock.addEventListener("click", function () { doCock(); });
+  btn.lamp.addEventListener("click", function () { doLamp(); });
+  btn.test.addEventListener("click", function () { doTest(); });
+  btn.reset.addEventListener("click", function () { reset(); });
+  btn.demo.addEventListener("click", function () {
+    if (AF.Demo.isActive()) { AF.Demo.stop(); return; }
+    if (!document.body.classList.contains("demo-ready")) {
+      document.body.classList.add("demo-ready");
+      btn.demo.textContent = "开始演示";
+      return;
+    }
+    document.body.classList.remove("demo-ready");
+    btn.demo.textContent = "自动演示";
+    AF.Demo.start();
+  });
+
+  function phenomenaDone() {
+    return sim.collectFill >= 0.98 && sim.wetBleach > 0.9 && sim.kiBlue > 0.8;
+  }
+
+  // 下一步该按哪个按钮（用来把那个按钮标成主色）
+  function nextAction() {
+    if (pour.active || leakSeq) return null;
+    if (AF.Assembly && !AF.Assembly.isComplete()) return null;
+    if (!sim.leakChecked) return "leak";
+    if (!sim.mno2Added) return "mno2";
+    if (!sim.hclAdded) return "hcl";
+    if (!sim.cockOpen) return "cock";
+    if (phenomenaDone()) {
+      if (sim.lampOn) return "lamp";
+      if (sim.cockOpen) return "cock";
+      return null;
+    }
+    if (!sim.lampOn) return "lamp";
+    if (sim.collectFill >= 0.98 && sim.fullTest <= 0.5 && !sim.testHeld) return "test";
+    return null;
+  }
+
+  function syncButtons() {
+    var na = nextAction();
+    btn.cock.textContent = sim.cockOpen ? "关闭活塞" : "打开活塞";
+    btn.lamp.textContent = sim.lampOn ? "熄灭酒精灯" : "点燃酒精灯";
+    btn.test.textContent = sim.testHeld ? "撤下试纸" : "验满";
+    btn.leak.disabled = !!leakSeq || pour.active;
+    btn.mno2.disabled = pour.active || sim.mno2Added;
+    btn.hcl.disabled = pour.active || sim.hclAdded;
+    btn.cock.disabled = pour.active;
+    btn.lamp.disabled = pour.active || !!leakSeq;
+    btn.test.disabled = pour.active;
+    ["leak", "mno2", "hcl", "cock", "lamp", "test"].forEach(function (k) {
+      btn[k].classList.toggle("btn-primary", na === k);
+      btn[k].classList.toggle("btn-ghost", na !== k);
+    });
+  }
+
+  var PART_NAME = {
+    flask: "圆底烧瓶", stopper: "双孔橡胶塞", sep: "分液漏斗", delivery: "导气管",
+    lamp: "酒精灯", wash1: "洗气瓶①", wash2: "洗气瓶②", collect: "集气瓶",
+    prop: "性质验证瓶", beaker: "烧杯", funnel: "倒扣漏斗"
+  };
+
+  function refreshHint() {
+    var t = "";
+    if (AF.Assembly && !AF.Assembly.isComplete()) {
+      var n = AF.Assembly.nextNeeded();
+      t = n
+        ? "把台面上的零件拖到装置里。下一件：<b>" + (PART_NAME[n.id] || n.id) + "</b>（靠近目标位置会自动吸附）。"
+        : "装置还没装完，继续把台面上的零件拖到位置。";
+    } else if (pour.active) {
+      t = pour.kind === "hcl" ? "把浓盐酸倒进分液漏斗。" : "把二氧化锰粉末加进圆底烧瓶。";
+    } else if (leakSeq) {
+      t = leakSeq.phase === 1
+        ? "正在微热烧瓶：瓶内气体受热膨胀，从尾气漏斗边缘冒出一串气泡。"
+        : "停止加热：气体收缩，NaOH 溶液升进漏斗颈形成液柱——装置不漏气。";
+    } else if (sim.done) {
+      t = "实验完成。干燥布条不褪色、湿润布条褪色，说明氯气的漂白需要水参与。";
+    } else if (!sim.leakChecked) {
+      t = "第一步：检查装置气密性。关闭分液漏斗活塞，微热烧瓶，再停止加热。";
+    } else if (!sim.mno2Added) {
+      t = "气密性良好。点击台面上的二氧化锰试剂瓶，把粉末加进圆底烧瓶。";
+    } else if (!sim.hclAdded) {
+      t = "点击浓盐酸试剂瓶，把浓盐酸倒进分液漏斗。";
+    } else if (!sim.cockOpen) {
+      t = "打开分液漏斗活塞，让浓盐酸逐滴落到二氧化锰上。";
+    } else if (!sim.lampOn && !sim.reacted) {
+      t = "常温下反应很慢。点燃酒精灯，用外焰加热石棉网。";
+    } else if (!sim.reacted) {
+      t = "正在升温，反应还没有明显开始……";
+    } else if (sim.collectFill < 0.98) {
+      t = "氯气经洗气瓶除杂、干燥后，正在集气瓶里自下而上充气（充满度 " +
+        Math.round(sim.collectFill * 100) + "%）。";
+    } else if (sim.fullTest <= 0.5) {
+      t = sim.testHeld
+        ? "试纸已放在出口，等氯气从短导管逸出……"
+        : "集气瓶已充满。点击表面皿上的淀粉-KI 试纸，把它放到出口处验满。";
+    } else if (!phenomenaDone()) {
+      t = "验满成功。氯气进入性质验证瓶，观察布条和试纸的变化。";
+    } else if (sim.lampOn || sim.cockOpen) {
+      t = "现象都出来了。结束实验：<b>先熄灭酒精灯</b>，等装置冷却后再关闭分液漏斗活塞。";
+    }
+    UI.hint(t);
+  }
+
+  /* -------------------------------------------------------------- stats */
+  var STATS = {
+    box: $("stats"), fps: $("s-fps"), ms: $("s-ms"), calls: $("s-calls"),
+    tris: $("s-tris"), tex: $("s-tex"), geo: $("s-geo"),
+    on: false, frames: 0, acc: 0
+  };
+
+  function statsOn(on) {
+    STATS.on = on;
+    STATS.box.hidden = !on;
+    STATS.frames = 0; STATS.acc = 0;
+  }
+
+  function statsPaint(fps, ms) {
+    var info = renderer.info;
+    STATS.fps.textContent = fps;
+    STATS.ms.textContent = ms.toFixed(1);
+    STATS.calls.textContent = info.render.calls;
+    STATS.tris.textContent = (info.render.triangles / 1000).toFixed(0);
+    STATS.tex.textContent = info.memory.textures;
+    STATS.geo.textContent = info.memory.geometries;
+  }
+
+  window.addEventListener("keydown", function (e) {
+    if (e.key === "p" || e.key === "P") statsOn(!STATS.on);
+    if (e.key === "m" || e.key === "M") { if (AF.Sound) AF.Sound.setEnabled(!AF.Sound.isEnabled()); }
+  });
+
+  Array.prototype.forEach.call(document.querySelectorAll(".views button"), function (b) {
+    b.addEventListener("click", function () {
+      var v = VIEWS[b.getAttribute("data-view")];
+      if (!v) return;
+      try { localStorage.removeItem(CAM_KEY); } catch (e2) {}
+      goal.az = v.az; goal.pol = v.pol; goal.dist = v.dist;
+      goal.tx = v.tx; goal.ty = v.ty; goal.tz = v.tz;
+    });
+  });
+
+  var optLabels = $("opt-labels");
+  var optSlow = $("opt-slow");
+  optLabels.addEventListener("change", function () {
+    labelBox.style.display = optLabels.checked ? "" : "none";
+  });
+  var slow = false;
+  optSlow.addEventListener("change", function () { slow = optSlow.checked; });
+
+  var segBtns = Array.prototype.slice.call(document.querySelectorAll("#init-seg button"));
+  function syncSeg() {
+    segBtns.forEach(function (b) {
+      b.classList.toggle("on", b.getAttribute("data-init") === AF.Assembly.initial);
+    });
+  }
+  segBtns.forEach(function (b) {
+    b.addEventListener("click", function () {
+      AF.Assembly.initial = b.getAttribute("data-init");
+      syncSeg();
+      if (AF.Demo && AF.Demo.isActive()) {
+        AF.Demo.stop();
+        AF.Demo.start();          // 演示中切换 → 重头按新状态演
+      } else {
+        reset();
+        AF.Assembly.setInitial(AF.Assembly.initial);
+        jumpTo(AF.Assembly.isComplete() ? VIEWS.overview : VIEWS.parts);
+      }
+    });
+  });
+  syncSeg();
+
+  /* -------------------------------------------------------------- reset */
+  function reset(keepAsm) {
+    if (AF.Demo && AF.Demo.isActive()) AF.Demo.stop();
+    cancelLeak();
+    lampSeq = null; capWant = 0; capK = 0;
+    HAND.off();
+    if (pour.active) endPour();
+    Object.keys(REAGENT).forEach(function (k) {
+      var R = REAGENT[k];
+      R.bottle.position.copy(R.home);
+      R.bottle.rotation.copy(R.homeRot);
+      R.rest.visible = false;
+      R.stopper.visible = true;
+    });
+    LIFT_IDS.forEach(function (id) {
+      var p = AF.Assembly && AF.Assembly.get(id);
+      if (p) { p.obj.position.copy(p.pos); p.obj.rotation.copy(p.rot); }
+    });
+    sim.reset();
+    sim.testHeld = false;
+    testWant = 0; testK = 0;
+    leakRecorded = false; leakWas = false;
+    if (AF.Assembly) {
+      if (!keepAsm) AF.Assembly.setInitial(AF.Assembly.initial);
+      AF.Assembly._hoseDirty = true;
+    }
+    vfx.reset();
+    if (AF.Sound) { AF.Sound.stopPour(); AF.Sound.stopRise(); }
+    if (AF.Modes) AF.Modes.reset();
+    AF.UI.hideInfo();
+    refreshHint();
+    UI.update(sim);
+    syncButtons();
+  }
+
+  AF.app = {
+    sim: sim, vfx: vfx, lab: lab, scene: scene, renderer: renderer, camera: camera,
+    goal: goal, useHand: true,
+    resetAll: function (keepAsm) { reset(keepAsm); },
+    cancelLeak: cancelLeak,
+    // 演示用：动作入口（startPour / doLeak…）在上一个动作没结束时是直接 return 的，
+    // 演示必须等这些动作落定再发下一个，否则动作会被静默丢掉。
+    // 检漏不算在内 —— 它的两个阶段由演示用 until / leakEnd 自己控制。
+    busy: function () {
+      return !!pour.active || !!lampSeq ||
+        !!(AF.Assembly && AF.Assembly.isBusy && AF.Assembly.isBusy());
+    },
+    leaking: function () { return !!leakSeq; },
+    leakHold: false,
+    act: function (k, v) {
+      if (k === "leak") return doLeak();
+      if (k === "leakEnd") return endLeakHeat();
+      if (k === "mno2") return startPour("mno2");
+      if (k === "hcl") return startPour("hcl");
+      if (k === "cock") return doCock(v);
+      if (k === "lamp") return doLamp(v);
+      if (k === "test") return doTest(v);
+      if (k === "reset") return reset();
+    }
+  };
+
+  AF.Hand.load(function (err) {
+    if (err) { console.warn("hand:", err); return; }
+    // 手是半透明的示意，不该在环境光遮蔽里投出一圈暗边
+    if (AF.Post && AF.Post.setAOIgnore && AF.Hand.root) AF.Post.setAOIgnore([AF.Hand.root]);
+  });
+
+  // 演示里的「摆放器材」：手跟着把器材送到位
+  var carryId = null;
+  if (AF.Assembly && AF.Assembly.placeAnimated) {
+    var _place = AF.Assembly.placeAnimated;
+    AF.Assembly.placeAnimated = function (id) {
+      var ok = _place(id);
+      if (ok && HAND.on()) {
+        var p = AF.Assembly.get(id);
+        if (p) { HAND.part(p.obj); carryId = id; }
+      }
+      return ok;
+    };
+  }
+
+  AF.Modes.onSwitch = function () { reset(); };
+  AF.Modes.onRestart = function () { reset(); };
+  AF.Modes.init();
+
+  /* ------------------------------------------------------------ resize */
+  function resize() {
+    var w = window.innerWidth, h = window.innerHeight;
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    sizeBgTarget();
+    if (AF.Post) AF.Post.resize(w, h);
+    measureBlocks();
+  }
+  window.addEventListener("resize", resize);
+  resize();
+  setInterval(measureBlocks, 1000);
+
+  // 没装完时默认给"零件台面"机位
+  if (AF.Assembly && !AF.Assembly.isComplete()) jumpTo(VIEWS.parts);
+  applyCamera();
+
+  /* ------------------------------------------------ 折射材质 / 后处理 */
+  // 按登记表收集所有采样折射贴图的 mesh（玻璃、液体、气泡…），渲背景通道时统一隐藏。
+  var REFR_MESHES = [];
+  scene.traverse(function (o) {
+    if (!o.isMesh || !o.material) return;
+    if (AF.refr.users && AF.refr.users.indexOf(o.material) >= 0) REFR_MESHES.push(o);
+  });
+  var HIDE = [];
+  (function () {
+    var seen = [];
+    var all = (lab.refractHide || []).concat(REFR_MESHES);
+    for (var i = 0; i < all.length; i++) {
+      if (all[i] && seen.indexOf(all[i]) < 0) { seen.push(all[i]); HIDE.push(all[i]); }
+    }
+  })();
+  var hideWas = new Array(HIDE.length);
+
+  if (AF.Post) {
+    AF.Post.setAOIgnore([]);
+    AF.Post.init(renderer, window.innerWidth, window.innerHeight);
+  }
+
+  /* -------------------------------------------------------------- loop */
+  var clock = new THREE.Clock();
+  var uiTick = 0;
+  var worldClock = 0;
+  var soundBubble = 0;
+
+  function stepWorld(dt) {
+    // 演示时略微放慢，让现象有足够时间被看清；真正的节奏由 demo.js 的
+    // until 条件（等现象真的出现）和旁白结束信号控制。
+    if (AF.Demo && AF.Demo.active) dt *= 0.8;
+    worldClock += dt;
+    if (AF.Assembly) {
+      AF.Assembly.tick(dt);
+      sim.assembled = AF.Assembly.isComplete();
+    }
+    stepPour(dt);
+    stepLeak(dt);
+    stepLamp(dt);
+    stepTest(dt);
+    if (carryId) {
+      var cp = AF.Assembly && AF.Assembly.get(carryId);
+      if (!cp || !cp.path) { HAND.off(); carryId = null; }
+    }
+    sim.tick(dt);
+    vfx.update(dt, sim, AF.Assembly);
+    watchLeak();
+
+    // 活塞手柄：关闭时竖直，打开时放平
+    var ud = lab.sep.userData;
+    ud.open = AF.damp(ud.open, sim.cockOpen ? 1 : 0, 10, dt);
+    ud.handle.rotation.x = (Math.PI / 2) * ud.open;
+
+    // 瓶塞组件抬起时，导气管与洗气瓶①之间的橡胶管先断开
+    if (pour.liftK > 0.01 && lab.hoses[0]) lab.hoses[0].visible = false;
+
+    if (AF.Sound) {
+      var b = Math.max(sim.bubWash1, sim.bubWash2, sim.bubTail, sim.leakBubbles, sim.bubFlask * 0.6);
+      if (b > 0.12) {
+        soundBubble -= dt;
+        if (soundBubble <= 0) { AF.Sound.bubble(0.03 + 0.03 * b); soundBubble = 0.22 + Math.random() * 0.45; }
+      }
+    }
+  }
+
+  refreshHint();
+  syncButtons();
+
+  /* 调试/截图：?view=xxx&auto=1&t=8（秒）确定性快进 */
+  // 固定脚本：检漏 → 加 MnO₂ → 加浓盐酸 → 开活塞 → 点灯 → 验满
+  function autoRun(limit) {
+    var plan = [["leak", 0], ["mno2", 9], ["hcl", 15], ["cock", 21], ["lamp", 23], ["test", 100]];
+    var now = 0;
+    for (var pi = 0; pi < plan.length; pi++) {
+      if (plan[pi][1] > limit) break;
+      while (now < plan[pi][1]) { stepWorld(1 / 60); now += 1 / 60; }
+      AF.app.act(plan[pi][0]);
+    }
+    while (now < limit) { stepWorld(1 / 60); now += 1 / 60; }
+    UI.update(sim);
+    refreshHint();
+    syncButtons();
+  }
+  AF.app.autoRun = autoRun;
+  (function () {
+    var q = new URLSearchParams(location.search);
+    if (q.get("hand") === "0") AF.app.useHand = false;
+    if (q.get("view") && VIEWS[q.get("view")]) jumpTo(VIEWS[q.get("view")]);
+    if (q.get("init") && AF.Assembly) {
+      AF.Assembly.initial = q.get("init");
+      reset();
+      syncSeg();
+      if (!AF.Assembly.isComplete()) jumpTo(VIEWS.parts);
+    }
+    if (q.get("mode")) AF.Modes.setMode(q.get("mode"));
+    if (q.get("labels") === "0") { optLabels.checked = false; labelBox.style.display = "none"; }
+    if (q.get("auto")) autoRun(Number(q.get("t") || 1e9));
+    if (q.get("click")) {
+      var xy = q.get("click").split(",").map(Number);
+      setTimeout(function () { onClick(xy[0], xy[1]); }, 350);
+    }
+    if (q.get("dbl")) {
+      var dxy = q.get("dbl").split(",").map(Number);
+      setTimeout(function () { onDblClick(dxy[0], dxy[1]); }, 400);
+    }
+    if (q.get("dbg")) {
+      var el = document.createElement("div");
+      el.style.cssText = "position:fixed;left:10px;bottom:10px;z-index:999;color:#7f7;font:12px/1.5 monospace;background:rgba(0,0,0,.82);padding:8px 10px;border-radius:6px;white-space:pre;pointer-events:none";
+      document.body.appendChild(el);
+      AF.dbgEl = el;
+    }
+    if (q.get("outline") && AF.Assembly) {
+      AF.Assembly.parts.forEach(function (p) {
+        if (!p.obj) return;
+        var bx = new THREE.Box3().setFromObject(p.obj);
+        var hlp = new THREE.Box3Helper(bx, 0x00ff88);
+        hlp.material.depthTest = false;
+        scene.add(hlp);
+      });
+    }
+    if (q.get("stats")) statsOn(true);
+    if (q.get("demo")) {
+      AF.Demo.start();
+      var at = Number(q.get("at") || 0);
+      if (at > 0) {
+        var frames = Math.round(at * 60);
+        for (var i = 0; i < frames; i++) {
+          AF.Demo.tick(1 / 60, goal);
+          if (AF.Hand && AF.Hand.tick) AF.Hand.tick(1 / 60);
+          stepWorld(1 / 60);
+          stepCamera(1 / 60);
+        }
+      }
+    }
+    if (q.get("submit")) setTimeout(function () { AF.Modes.submit(); }, 420);
+    if (q.get("answer")) setTimeout(function () { AF.Modes.answerKey(q.get("answer")); }, 600);
+    if (q.get("refr") === "0") AF.refr.amount.value = 0;
+    if (q.get("post") === "0" && AF.Post) AF.Post.enabled = false;
+  })();
+
+  function frame() {
+    requestAnimationFrame(frame);
+    var raw = Math.min(clock.getDelta(), 0.06);
+    var dt = raw * (slow ? 0.35 : 1);
+
+    stepWorld(dt);
+    if (AF.Modes) AF.Modes.update();
+
+    /* 悬停 */
+    if (hoverDirty && !drag.active) {
+      hoverDirty = false;
+      hoverId = pick(hoverX, hoverY);
+      var movable = !!(hoverId && DRAGGABLE[hoverId] &&
+        AF.Assembly.get(hoverId) && !AF.Assembly.get(hoverId).placed);
+      canvas.classList.toggle("pointing", !!hoverId);
+      canvas.classList.toggle("movable", movable);
+      if (hoverId) {
+        var tag = NAME[hoverId] || "";
+        if (tag) tag += movable ? " · 按住拖动" : " · 双击查看";
+        UI.tag(hoverX, hoverY, tag);
+      } else UI.tag(0, 0, null);
+    }
+
+    if (AF.dbgEl && AF.Assembly) {
+      AF.dbgEl.textContent = AF.Assembly.parts.map(function (p) {
+        var b = new THREE.Box3().setFromObject(p.obj);
+        return p.id + (p.placed ? " [placed]" : " [bench] ") +
+          " p=" + p.obj.position.toArray().map(function (n) { return n.toFixed(1); }).join(",") +
+          "\n   bbox y " + b.min.y.toFixed(1) + ".." + b.max.y.toFixed(1) +
+          "  x " + b.min.x.toFixed(1) + ".." + b.max.x.toFixed(1);
+      }).join("\n");
+    }
+
+    if (AF.Hand && AF.Hand.tick) AF.Hand.tick(dt);
+    if (AF.Demo && AF.Demo.active) AF.Demo.tick(dt, goal);
+    stepCamera(raw);
+    if (optLabels.checked) updateLabels();
+
+    uiTick += raw;
+    if (uiTick > 0.08) {
+      uiTick = 0;
+      UI.update(sim);
+      syncButtons();
+      refreshHint();
+    }
+
+    /* 背景通道 → 供玻璃做屏幕空间折射（先画通道，再画主画面，无延迟） */
+    if (AF.refr.amount.value > 0.001) {
+      var k;
+      for (k = 0; k < HIDE.length; k++) { hideWas[k] = HIDE[k].visible; HIDE[k].visible = false; }
+      // 手不进折射背景：否则每件玻璃里都会多出一份被挪歪的手影
+      var handWas = false;
+      if (AF.Hand && AF.Hand.root) { handWas = AF.Hand.root.visible; AF.Hand.root.visible = false; }
+      renderer.setRenderTarget(bgTarget);
+      renderer.clear();
+      renderer.render(scene, camera);
+      renderer.setRenderTarget(null);
+      if (AF.Hand && AF.Hand.root) AF.Hand.root.visible = handWas;
+      for (k = 0; k < HIDE.length; k++) HIDE[k].visible = hideWas[k];
+    }
+
+    if (AF.Post) AF.Post.render(scene, camera);
+    else renderer.render(scene, camera);
+
+    if (STATS.on) {
+      STATS.frames++;
+      STATS.acc += raw;
+      if (STATS.frames >= 6) {
+        var f = STATS.frames;
+        var a = Math.max(1e-3, STATS.acc);
+        statsPaint(Math.round(f / a), (a / f) * 1000);
+        STATS.frames = 0;
+        STATS.acc = 0;
+      }
+    }
+  }
+
+  window.__af = {
+    AF: AF, sim: sim, vfx: vfx, lab: lab, scene: scene, camera: camera,
+    renderer: renderer, goal: goal, cam: cam, VIEWS: VIEWS,
+    setView: function (n) { if (VIEWS[n]) jumpTo(VIEWS[n]); },
+    act: AF.app.act,
+    reset: reset,
+    advance: function (secs) {
+      var n = Math.round(secs * 60);
+      for (var i = 0; i < n; i++) stepWorld(1 / 60);
+      UI.update(sim); refreshHint(); syncButtons();
+    },
+    bench: function (n) {
+      n = n || 60;
+      for (var w = 0; w < 10; w++) { stepWorld(1 / 60); renderer.render(scene, camera); }
+      var t0 = performance.now();
+      for (var i = 0; i < n; i++) { stepWorld(1 / 60); renderer.render(scene, camera); }
+      var ms = (performance.now() - t0) / n;
+      var info = renderer.info;
+      var out = {
+        msPerFrame: +ms.toFixed(2),
+        calls: info.render.calls,
+        triangles: info.render.triangles,
+        textures: info.memory.textures,
+        geometries: info.memory.geometries,
+        programs: info.programs ? info.programs.length : null
+      };
+      statsOn(true);
+      statsPaint(Math.round(1000 / ms), ms);
+      return out;
+    },
+    bbox: function (name) {
+      var o = lab[name];
+      if (!o) return null;
+      o.updateWorldMatrix(true, true);
+      var b = new THREE.Box3().setFromObject(o);
+      return [b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z]
+        .map(function (v) { return +v.toFixed(2); });
+    },
+    stats: function (on) { statsOn(on !== false); },
+    state: function () {
+      return {
+        phase: sim.phase, T: +sim.T.toFixed(1), rate: sim.rate,
+        nMnO2: +sim.nMnO2.toFixed(4), vSep: +(sim.vSep * 1000).toFixed(1),
+        cock: sim.cockOpen, lamp: sim.lampOn, reacted: sim.reacted,
+        leakChecked: sim.leakChecked, column: +sim.column.toFixed(2),
+        collectFill: +sim.collectFill.toFixed(3), propFill: +sim.propFill.toFixed(3),
+        fullTest: +sim.fullTest.toFixed(2),
+        wet: +sim.wetBleach.toFixed(2), dry: +sim.dryBleach.toFixed(3),
+        ki: +sim.kiBlue.toFixed(2), litmusRed: +sim.litmusRed.toFixed(2),
+        naohLeft: +sim.naohLeft.toFixed(3), escape: sim.escape,
+        shutOrderOk: sim.shutOrderOk, done: sim.done
+      };
+    }
+  };
+
+  frame();
+})();

@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>氯气的实验室制备与性质验证 · 三维虚拟实验室</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="view"></canvas>
+
+<header id="brand">
+  <h1>氯气的实验室制备与性质验证</h1>
+  <p>高中化学 · 必修一 · MnO₂ + 4HCl(浓) —Δ→ MnCl₂ + Cl₂↑ + 2H₂O</p>
+</header>
+
+<div id="phase"><i></i><span id="phase-text">待开始</span></div>
+
+<div id="stats" hidden>
+  <span><b id="s-fps">–</b><span class="u">fps</span></span>
+  <span><b id="s-ms">–</b><span class="u">ms</span></span>
+  <span><b id="s-calls">–</b><span class="u">calls</span></span>
+  <span><b id="s-tris">–</b><span class="u">k tris</span></span>
+  <span><b id="s-tex">–</b><span class="u">tex</span></span>
+  <span><b id="s-geo">–</b><span class="u">geo</span></span>
+</div>
+
+<section id="rail-right">
+  <div class="card">
+    <h2>实时数据</h2>
+    <ul class="rows">
+      <li><span class="k">反应温度</span><span class="v" id="v-p">20.0<small>℃</small></span></li>
+      <li><span class="k">产气速率</span><span class="v" id="v-w">0.0<small>mL/s</small></span></li>
+      <li><span class="k">集气瓶充满度</span><span class="v" id="v-h">0<small>%</small></span></li>
+      <li><span class="k">HCl 除去率</span><span class="v" id="v-d">100<small>%</small></span></li>
+      <li><span class="k">NaOH 吸收液剩余</span><span class="v" id="v-ph">100<small>%</small></span></li>
+    </ul>
+    <div class="meter"><i id="v-meter"></i></div>
+    <div class="meter-label"><span>性质验证瓶充满度</span><span id="v-fill">0%</span></div>
+  </div>
+
+  <div class="card">
+    <h2>显示</h2>
+    <div class="opts">
+      <label class="opt"><span>器材标注</span><input type="checkbox" id="opt-labels" checked><span class="track"></span></label>
+      <label class="opt"><span>慢放 0.35×</span><input type="checkbox" id="opt-slow"><span class="track"></span></label>
+    </div>
+    <div class="init-seg" id="init-seg">
+      <span>演示初始状态</span>
+      <div class="segbtns">
+        <button data-init="assembled">已搭建</button>
+        <button data-init="empty">从零搭建</button>
+      </div>
+    </div>
+    <div class="views">
+      <button data-view="overview">全景</button>
+      <button data-view="flask">发生装置</button>
+      <button data-view="collect">集气瓶</button>
+      <button data-view="prop">性质瓶</button>
+      <button data-view="tail">尾气吸收</button>
+    </div>
+  </div>
+</section>
+
+<div id="actions">
+  <button class="btn btn-ghost" id="btn-leak">检查气密性</button>
+  <button class="btn btn-ghost" id="btn-mno2">加二氧化锰</button>
+  <button class="btn btn-ghost" id="btn-hcl">加浓盐酸</button>
+  <button class="btn btn-ghost" id="btn-cock">打开活塞</button>
+  <button class="btn btn-ghost" id="btn-lamp">点燃酒精灯</button>
+  <button class="btn btn-ghost" id="btn-test">验满</button>
+  <button class="btn btn-ghost" id="btn-demo">自动演示</button>
+  <button class="btn btn-icon" id="btn-reset" title="重置实验" aria-label="重置实验">
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+      <path d="M13.2 6.4A5.6 5.6 0 1 0 13.4 10"/><path d="M13.4 2.6v3.9h-3.9"/>
+    </svg>
+  </button>
+</div>
+
+<div id="hint"><span id="hint-text"></span></div>
+
+<div id="labels"></div>
+<div id="cursor-tag"></div>
+
+<aside id="info">
+  <button class="close" id="info-close" aria-label="关闭">×</button>
+  <ol id="info-list"></ol>
+</aside>
+
+<div id="fail" hidden>
+  这个浏览器不支持 WebGL 2，无法显示三维实验台。<br>
+  请使用最新版 Chrome、Edge 或 Safari 打开。
+</div>
+
+<script src="vendor/three.min.js"></script>
+<script src="vendor/GLTFLoader.js"></script>
+<script src="vendor/chemlab-models.js"></script>
+<script src="assets/hand.b64.js"></script>
+<script src="src/kit.js"></script>
+<script src="src/lab.js"></script>
+<script src="src/sim.js"></script>
+<script src="src/vfx.js"></script>
+<script src="src/post.js"></script>
+<script src="src/ui.js"></script>
+<script src="src/modes.js"></script>
+<script src="src/audio.js"></script>
+<script src="src/assembly.js"></script>
+<script src="src/hand.js"></script>
+<script src="src/demo.js"></script>
+<script src="src/main.js"></script>
+</body>
+</html>
