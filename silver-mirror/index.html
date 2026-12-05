@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>乙醛的银镜反应 · 三维虚拟实验室</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="left-open right-open">
+<canvas id="view"></canvas>
+
+<header id="brand">
+  <h1>乙醛的银镜反应</h1>
+  <p>CH₃CHO + 2[Ag(NH₃)₂]OH —水浴加热→ CH₃COONH₄ + 2Ag↓ + 3NH₃ + H₂O</p>
+</header>
+
+<div id="topbar">
+  <div id="modebar"></div>
+  <div id="speed" role="group" aria-label="实验速度">
+    <span class="sp-lab">速度</span>
+    <button data-speed="0.5">0.5×</button>
+    <button data-speed="1" class="on">1×</button>
+    <button data-speed="2">2×</button>
+    <button data-speed="4">4×</button>
+  </div>
+</div>
+
+<div id="phase"><i></i><span id="phase-text">待开始</span></div>
+
+<button class="rail-toggle" id="rail-left-toggle" aria-label="收起或展开步骤栏" title="收起 / 展开步骤栏">
+  <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 2.5 4 6l3.5 3.5"/></svg>
+</button>
+<aside id="rail-left" aria-label="实验步骤"></aside>
+
+<button class="rail-toggle" id="rail-right-toggle" aria-label="收起或展开面板" title="收起 / 展开面板">
+  <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 2.5 8 6l-3.5 3.5"/></svg>
+</button>
+<aside id="rail-right" aria-label="实验面板">
+  <nav id="tabs">
+    <button data-tab="param" class="on">参数</button>
+    <button data-tab="data">数据</button>
+    <button data-tab="formula">公式</button>
+    <button data-tab="think">思考</button>
+    <button data-tab="view">显示</button>
+  </nav>
+
+  <div class="tabpane on" id="pane-param"></div>
+
+  <div class="tabpane" id="pane-data">
+    <ul class="rows">
+      <li><span class="k">水浴温度</span><span class="v" id="v-p">20.0<small>℃</small></span></li>
+      <li><span class="k">试管内液温</span><span class="v" id="v-w">20.0<small>℃</small></span></li>
+      <li><span class="k">试管内液体</span><span class="v" id="v-h">0.00<small>mL</small></span></li>
+      <li><span class="k">银镜覆盖度</span><span class="v" id="v-d">0<small>%</small></span></li>
+      <li><span class="k">银镜质量</span><span class="v" id="v-ph">光亮<small>银镜</small></span></li>
+    </ul>
+    <div class="meter"><i id="v-meter"></i></div>
+    <div class="meter-label"><span>银离子转化率</span><span id="v-fill">0%</span></div>
+    <div id="curve"></div>
+  </div>
+
+  <div class="tabpane" id="pane-formula"></div>
+  <div class="tabpane" id="pane-think"></div>
+
+  <div class="tabpane" id="pane-view">
+    <div class="opts">
+      <label class="opt"><span>器材标注</span><input type="checkbox" id="opt-labels" checked><span class="track"></span></label>
+    </div>
+    <div class="init-seg" id="theme-seg">
+      <span>界面主题</span>
+      <div class="segbtns">
+        <button data-theme="dark" class="on">深色</button>
+        <button data-theme="light">浅色</button>
+      </div>
+    </div>
+    <div class="init-seg" id="init-seg">
+      <span>演示初始状态</span>
+      <div class="segbtns">
+        <button data-init="assembled">已搭建</button>
+        <button data-init="empty">从零搭建</button>
+      </div>
+    </div>
+    <div class="views">
+      <button data-view="overview">全景</button>
+      <button data-view="bath">水浴装置</button>
+      <button data-view="rack">试管架</button>
+      <button data-view="row">试剂瓶</button>
+      <button data-view="waste">废液缸</button>
+    </div>
+  </div>
+</aside>
+
+<div id="actions">
+  <span class="ag-cap" id="ag-cap">演示这一步</span>
+  <div class="agroup" id="ag-front">
+    <button class="btn btn-ghost" id="btn-wash" data-act="wash">倒入碱液</button>
+    <button class="btn btn-ghost" id="btn-shake" data-act="shake">振荡</button>
+    <button class="btn btn-ghost" id="btn-dump" data-act="dump">倒掉</button>
+    <button class="btn btn-ghost" id="btn-rinse" data-act="rinse">倒入蒸馏水</button>
+    <button class="btn btn-ghost" id="btn-agno3" data-act="agno3">滴加硝酸银</button>
+    <button class="btn btn-ghost" id="btn-nh3" data-act="nh3">滴加氨水</button>
+    <button class="btn btn-ghost" id="btn-cho" data-act="cho">滴加乙醛</button>
+    <button class="btn btn-ghost" id="btn-lamp" data-act="lamp">点燃酒精灯</button>
+    <button class="btn btn-ghost" id="btn-bath" data-act="bath">放入水浴</button>
+    <button class="btn btn-ghost" id="btn-unbath" data-act="unbath">取出试管</button>
+    <button class="btn btn-ghost" id="btn-hcl" data-act="hcl">处理废液</button>
+  </div>
+  <div class="agroup" id="ag-sys">
+    <button class="btn btn-ghost" id="btn-step">重置这一步</button>
+    <button class="btn btn-ghost" id="btn-demo">自动演示</button>
+    <button class="btn btn-icon" id="btn-reset" title="重置实验" aria-label="重置实验">
+      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+        <path d="M13.2 6.4A5.6 5.6 0 1 0 13.4 10"/><path d="M13.4 2.6v3.9h-3.9"/>
+      </svg>
+    </button>
+  </div>
+</div>
+
+<div id="hint"><span id="hint-text"></span></div>
+
+<div id="labels"></div>
+<div id="cursor-tag"></div>
+
+<aside id="info">
+  <button class="close" id="info-close" aria-label="关闭">×</button>
+  <ol id="info-list"></ol>
+</aside>
+
+<div id="stats" hidden>
+  <span><b id="s-fps">–</b><span class="u">fps</span></span>
+  <span><b id="s-ms">–</b><span class="u">ms</span></span>
+  <span><b id="s-calls">–</b><span class="u">calls</span></span>
+  <span><b id="s-tris">–</b><span class="u">k tris</span></span>
+  <span><b id="s-tex">–</b><span class="u">tex</span></span>
+  <span><b id="s-geo">–</b><span class="u">geo</span></span>
+</div>
+
+<div id="fail" hidden>
+  这个浏览器不支持 WebGL 2，无法显示三维实验台。<br>
+  请使用最新版 Chrome、Edge 或 Safari 打开。
+</div>
+
+<script src="vendor/three.min.js"></script>
+<script src="vendor/GLTFLoader.js"></script>
+<script src="assets/hand.b64.js"></script>
+<script src="src/content.js"></script>
+<script src="src/kit.js"></script>
+<script src="src/lab.js"></script>
+<script src="src/sim.js"></script>
+<script src="src/vfx.js"></script>
+<script src="src/post.js"></script>
+<script src="src/ui.js"></script>
+<script src="src/layout.js"></script>
+<script src="src/params.js"></script>
+<script src="src/learn.js"></script>
+<script src="src/micro.js"></script>
+<script src="src/modes.js"></script>
+<script src="src/audio.js"></script>
+<script src="src/assembly.js"></script>
+<script src="src/hand.js"></script>
+<script src="src/manual.js"></script>
+<script src="src/demo.js"></script>
+<script src="src/main.js"></script>
+</body>
+</html>
