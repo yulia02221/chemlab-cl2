@@ -66,6 +66,13 @@
     <div class="opts">
       <label class="opt"><span>器材标注</span><input type="checkbox" id="opt-labels" checked><span class="track"></span></label>
     </div>
+    <div class="init-seg" id="theme-seg">
+      <span>界面主题</span>
+      <div class="segbtns">
+        <button data-theme="dark" class="on">深色</button>
+        <button data-theme="light">浅色</button>
+      </div>
+    </div>
     <div class="init-seg" id="init-seg">
       <span>演示初始状态</span>
       <div class="segbtns">
@@ -85,6 +92,7 @@
 </aside>
 
 <div id="actions">
+  <span class="ag-cap" id="ag-cap">演示这一步</span>
   <div class="agroup" id="ag-front">
     <button class="btn btn-ghost" id="btn-leak" data-act="leak">检查气密性</button>
     <button class="btn btn-ghost" id="btn-mno2" data-act="mno2">加二氧化锰</button>
@@ -101,6 +109,7 @@
     <button class="btn btn-ghost" id="btn-ag" data-act="ag">氯离子检验</button>
   </div>
   <div class="agroup" id="ag-sys">
+    <button class="btn btn-ghost" id="btn-step">重置这一步</button>
     <button class="btn btn-ghost" id="btn-demo">自动演示</button>
     <button class="btn btn-icon" id="btn-reset" title="重置实验" aria-label="重置实验">
       <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
@@ -155,6 +164,7 @@
 <script src="src/audio.js"></script>
 <script src="src/assembly.js"></script>
 <script src="src/hand.js"></script>
+<script src="src/manual.js"></script>
 <script src="src/demo.js"></script>
 <script src="src/main.js"></script>
 </body>

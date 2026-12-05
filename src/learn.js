@@ -123,12 +123,13 @@ window.AF = window.AF || {};
 
     g.font = "10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
     g.textBaseline = "middle";
-    g.strokeStyle = "rgba(255,255,255,0.07)";
+    var th = AF.Theme;
+    g.strokeStyle = th ? th.css("--cv-grid", "rgba(255,255,255,0.07)") : "rgba(255,255,255,0.07)";
+    g.fillStyle = th ? th.css("--cv-axis", "rgba(255,255,255,0.32)") : "rgba(255,255,255,0.32)";
     g.lineWidth = 1;
     for (k = 0; k <= 2; k++) {
       var y = padT + ph * k / 2;
       g.beginPath(); g.moveTo(padL, y + 0.5); g.lineTo(w - padR, y + 0.5); g.stroke();
-      g.fillStyle = "rgba(255,255,255,0.32)";
       g.textAlign = "right";
       g.fillText(String(Math.round(vMax * (1 - k / 2))), padL - 6, y);
     }

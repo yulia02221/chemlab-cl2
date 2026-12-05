@@ -42,6 +42,40 @@ window.AF = window.AF || {};
     }
   };
 
+  /* -------------------------------------------------------------- 界面主题 */
+  var THEME_KEY = "chemlab.theme";
+  var themeSubs = [];
+  var Theme = {
+    value: "dark",
+    set: function (v) {
+      v = v === "light" ? "light" : "dark";
+      Theme.value = v;
+      document.body.classList.toggle("light", v === "light");
+      try { localStorage.setItem(THEME_KEY, v); } catch (e) {}
+      var seg = $("theme-seg");
+      if (seg) {
+        Array.prototype.forEach.call(seg.querySelectorAll("button"), function (b) {
+          b.classList.toggle("on", b.getAttribute("data-theme") === v);
+        });
+      }
+      // 曲线和微观视窗是画布画的，拿不到 CSS 变量，换主题后要重画
+      if (AF.Learn && AF.Learn.paint) AF.Learn.paint();
+      if (AF.Micro && AF.Micro.repaint) AF.Micro.repaint();
+      themeSubs.forEach(function (fn) { fn(v); });
+    },
+    css: function (name, fallback) {
+      var v = getComputedStyle(document.body).getPropertyValue(name);
+      return (v && v.trim()) || fallback;
+    },
+    onChange: function (fn) { themeSubs.push(fn); }
+  };
+  AF.Theme = Theme;
+  (function () {
+    var v = "dark";
+    try { v = localStorage.getItem(THEME_KEY) || "dark"; } catch (e) {}
+    Theme.set(v);
+  })();
+
   /* -------------------------------------------------------------- 栏位开合 */
   L.set = function (side, open) {
     if (side === "left") L.left = !!open;
@@ -124,6 +158,15 @@ window.AF = window.AF || {};
         var b = e.target.closest("button");
         if (b) AF.Speed.set(Number(b.getAttribute("data-speed")));
       });
+    }
+
+    var th = $("theme-seg");
+    if (th) {
+      th.addEventListener("click", function (e) {
+        var b = e.target.closest("button");
+        if (b) Theme.set(b.getAttribute("data-theme"));
+      });
+      Theme.set(Theme.value);      // 补上按钮的 on 状态（脚本加载时按钮还没生成）
     }
 
     window.addEventListener("resize", L.measure);

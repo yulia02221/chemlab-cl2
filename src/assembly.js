@@ -221,6 +221,28 @@ window.AF = window.AF || {};
     p.obj.updateMatrixWorld(true);
   };
 
+  /* 存档：每一步开始时记下"哪些零件已经装好"，重置这一步时原样恢复 */
+  A.snapshot = function () {
+    var o = {};
+    A.parts.forEach(function (p) { o[p.id] = !!p.placed; });
+    return o;
+  };
+
+  A.restore = function (o) {
+    A.parts.forEach(function (p) {
+      var want = !!(o && o[p.id]);
+      p.path = null;
+      if (want) {
+        p.placed = true;
+        p.obj.position.copy(p.pos);
+        p.obj.rotation.copy(p.rot);
+      } else if (p.placed) {
+        unplace(p);
+      }
+    });
+    A._hoseDirty = true;
+  };
+
   /* ------------------------------------------------------------ 每帧 */
   A.tick = function (dt) {
     var any = false;

@@ -180,6 +180,9 @@ window.AF = window.AF || {};
     var pad = 16, lab = 13;
     var k = Math.min((w - pad * 2) / sc.totalW, (h - pad * 2 - lab) / sc.totalH);
     var ox = (w - sc.totalW * k) / 2, oy = (h - lab - sc.totalH * k) / 2;
+    var th = AF.Theme;
+    var bondCol = th ? th.css("--mi-bond", "rgba(210,220,228,1)") : "rgba(210,220,228,1)";
+    var labCol = th ? th.css("--mi-label", "#a5b0ba") : "#a5b0ba";
 
     var t = S.t;
     var aIn = AF.clamp(t / T_IN, 0, 1);
@@ -198,7 +201,7 @@ window.AF = window.AF || {};
       if (alpha <= 0.01) return;
       var A = sc.atoms[i], B = sc.atoms[j];
       g.globalAlpha = alpha * 0.9;
-      g.strokeStyle = "rgba(210,220,228,1)";
+      g.strokeStyle = bondCol;
       g.lineWidth = Math.max(2, k * 0.16);
       g.lineCap = "round";
       g.beginPath(); g.moveTo(px(A), py(A)); g.lineTo(px(B), py(B)); g.stroke();
@@ -228,7 +231,7 @@ window.AF = window.AF || {};
     function label(list, lay, xoff, alpha) {
       if (alpha <= 0.01) return;
       g.globalAlpha = alpha * 0.72;
-      g.fillStyle = "#a5b0ba";
+      g.fillStyle = labCol;
       list.forEach(function (it, mi) {
         var o = lay.offs[mi];
         g.fillText(it.name.replace(/(\d)/g, function (d) {
@@ -264,6 +267,49 @@ window.AF = window.AF || {};
     S.raf = requestAnimationFrame(loop);
   }
 
+  /* 标题栏是拖拽把手：按住拖到任意位置，窗口变化时不会跑出屏幕 */
+  function clampPos(el) {
+    if (!el.style.left) return;                 // 还没拖过：保持 CSS 里的默认位置
+    var r = el.getBoundingClientRect();
+    el.style.left = AF.clamp(r.left, 4, Math.max(4, window.innerWidth - r.width - 4)) + "px";
+    el.style.top = AF.clamp(r.top, 4, Math.max(4, window.innerHeight - r.height - 4)) + "px";
+  }
+
+  function dragInit(el) {
+    var head = el.querySelector(".mi-h");
+    var st = null;
+    head.addEventListener("pointerdown", function (e) {
+      if (e.button !== 0 || e.target.closest("button")) return;
+      var r = el.getBoundingClientRect();
+      el.style.left = r.left + "px";
+      el.style.top = r.top + "px";
+      el.style.bottom = "auto";
+      st = { dx: e.clientX - r.left, dy: e.clientY - r.top };
+      el.classList.add("drag");
+      if (head.setPointerCapture) {
+        try { head.setPointerCapture(e.pointerId); } catch (err) {}
+      }
+      e.preventDefault();
+    });
+    head.addEventListener("pointermove", function (e) {
+      if (!st) return;
+      var w = el.offsetWidth, h = el.offsetHeight;
+      el.style.left = AF.clamp(e.clientX - st.dx, 4, Math.max(4, window.innerWidth - w - 4)) + "px";
+      el.style.top = AF.clamp(e.clientY - st.dy, 4, Math.max(4, window.innerHeight - h - 4)) + "px";
+    });
+    function end(e) {
+      if (!st) return;
+      st = null;
+      el.classList.remove("drag");
+      if (head.releasePointerCapture) {
+        try { head.releasePointerCapture(e.pointerId); } catch (err) {}
+      }
+    }
+    head.addEventListener("pointerup", end);
+    head.addEventListener("pointercancel", end);
+    window.addEventListener("resize", function () { clampPos(el); });
+  }
+
   function buildPanel() {
     var el = document.createElement("div");
     el.id = "micro";
@@ -278,6 +324,7 @@ window.AF = window.AF || {};
     S.ctx = S.canvas.getContext("2d");
     $("mi-close").addEventListener("click", function () { Micro.hide(); });
     $("mi-replay").addEventListener("click", function () { S.t = 0; });
+    dragInit(el);
   }
 
   var Micro = {
@@ -305,6 +352,7 @@ window.AF = window.AF || {};
       S.raf = 0;
     },
     seek: function (t) { S.t = t; draw(); },
+    repaint: function () { if (S.on) draw(); },
     // 校验：原子守恒 + 映射完整
     check: function () {
       var bad = [];

@@ -48,7 +48,8 @@ window.AF = window.AF || {};
 
   function mkBurn() {
     return { stage: 0, t: 0, plate: 0, lit: false, flame: 0, drop: 0,
-             burn: 0, smoke: 0, cl2: 1, water: 0, sol: 0, back: 0, done: false };
+             burn: 0, smoke: 0, cl2: 1, water: 0, sol: 0, back: 0, done: false,
+             hold: false, needWater: false, auto: false };
   }
 
   Sim.prototype.reset = function () {
@@ -158,6 +159,47 @@ window.AF = window.AF || {};
     var s = this.r2[kind];
     if (!s || s.stage !== 0) return false;
     s.stage = 1;
+    s.t = 0;
+    s.auto = true;          // 按钮 / 演示：整段自动演完，包括加水
+    return true;
+  };
+
+  /* ---- 手动操作入口：玻璃片已经取下后，在瓶口点燃（停在瓶口，等学生把匙降下去） */
+  Sim.prototype.burnIgnite = function (kind) {
+    var s = this.r2[kind];
+    if (!s || s.stage !== 0 || s.plate < 0.9) return false;
+    s.stage = 2;
+    s.t = 0;
+    s.lit = true;
+    s.hold = true;
+    return true;
+  };
+
+  /* ---- 手动操作入口：把燃烧匙降进瓶里 */
+  Sim.prototype.burnLower = function (kind) {
+    var s = this.r2[kind];
+    if (!s || s.stage !== 2) return false;
+    s.hold = false;
+    s.stage = 3;
+    s.t = 0;
+    return true;
+  };
+
+  /* ---- 手动操作入口：燃烧结束后用滴管加少量水 */
+  Sim.prototype.addWater = function (kind) {
+    var s = this.r2[kind];
+    if (!s || s.stage !== 5 || !s.needWater) return false;
+    s.needWater = false;
+    s.t = 0;
+    return true;
+  };
+
+  /* ---- 手动操作入口：滴管已经移到 NaCl 试管上方，挤胶头滴加 */
+  Sim.prototype.agDrop = function () {
+    var s = this.r2.ag;
+    if (!s || s.stage !== 0) return false;
+    s.move = 1;
+    s.stage = 2;
     s.t = 0;
     return true;
   };
@@ -370,10 +412,11 @@ window.AF = window.AF || {};
     } else if (s.stage === 2) {                // 在瓶口上方点燃
       s.lit = true;
       s.flame = Math.min(1, s.t / T_IGN);
+      if (s.hold) { s.t = Math.min(s.t, T_IGN); return; }   // 手动：停在瓶口等学生降匙
       if (s.t >= T_IGN) { s.stage = 3; s.t = 0; }
     } else if (s.stage === 3) {                // 伸入瓶中
-      s.drop = AF.smooth(0, 1, s.t / T_LOWER);
-      if (s.t >= T_LOWER) { s.stage = 4; s.t = 0; }
+      s.drop = Math.max(s.drop, AF.smooth(0, 1, s.t / T_LOWER));
+      if (s.t >= T_LOWER) { s.drop = 1; s.stage = 4; s.t = 0; }
     } else if (s.stage === 4) {                // 燃烧
       var k = Math.min(1, s.t / T_BURN);
       s.burn = k;
@@ -385,9 +428,11 @@ window.AF = window.AF || {};
         s.stage = kind === "na" ? 6 : 5;
         s.t = 0;
         if (s.stage === 6) s.done = true;
+        else s.needWater = true;               // 手动：等学生用滴管加水
       }
     } else if (s.stage === 5) {                // 加少量水，固体产物溶解；滴管再原路放回
-      s.water = AF.smooth(0, 1, s.t / T_WATER);
+      if (s.needWater && !s.auto) return;
+      s.water = Math.max(s.water, AF.smooth(0, 1, s.t / T_WATER));
       s.sol = AF.smooth(0.15, 1, s.t / T_WATER);
       s.smoke = 0.70 * (1 - AF.smooth(0, 0.7, s.t / T_WATER));
       if (s.t >= T_WATER) {
@@ -479,6 +524,24 @@ window.AF = window.AF || {};
     }
     if (this.phase === "checked") return "气密性良好。接下来加入二氧化锰和浓盐酸。";
     return "先检查装置气密性，再加药品。";
+  };
+
+  /* ------------------------------------------------------------ 存档 / 读档
+     「重置这一步」用：把整个仿真状态原样存下来，再原样放回去。 */
+  function clone(v) {
+    return (v && typeof v === "object") ? JSON.parse(JSON.stringify(v)) : v;
+  }
+  Sim.prototype.snapshot = function () {
+    var o = {};
+    for (var k in this) {
+      if (typeof this[k] === "function") continue;
+      o[k] = clone(this[k]);
+    }
+    return o;
+  };
+  Sim.prototype.restore = function (o) {
+    if (!o) return;
+    for (var k in o) this[k] = clone(o[k]);
   };
 
   Sim.VFLASK = VFLASK;

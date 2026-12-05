@@ -70,16 +70,16 @@ window.AF = window.AF || {};
   };
 
   // 橡胶塞：闷、短
-  S.stopper = function () {
+  S.stopper = function (vol) {
     if (!S.ready || !S.on) return;
-    var t = now();
+    var t = now(), v = vol === undefined ? 1 : vol;
     var g = ctx.createGain();
     g.connect(master);
     var s = noiseSrc();
     var lp = ctx.createBiquadFilter();
     lp.type = "lowpass"; lp.frequency.value = 700; lp.Q.value = 1.2;
     s.connect(lp); lp.connect(g);
-    env(s, g, t, 0.004, 0.11, 0.30);
+    env(s, g, t, 0.004, 0.11, 0.30 * v);
     s.start(t); s.stop(t + 0.16);
 
     var o = ctx.createOscillator(), og = ctx.createGain();
@@ -87,22 +87,76 @@ window.AF = window.AF || {};
     o.frequency.setValueAtTime(120, t);
     o.frequency.exponentialRampToValueAtTime(62, t + 0.13);
     o.connect(og); og.connect(master);
-    env(o, og, t, 0.004, 0.13, 0.16);
+    env(o, og, t, 0.004, 0.13, 0.16 * v);
     o.start(t); o.stop(t + 0.2);
   };
 
   // 金属夹：脆
-  S.click = function () {
+  S.click = function (vol) {
     if (!S.ready || !S.on) return;
-    var t = now();
+    var t = now(), v = vol === undefined ? 1 : vol;
     var g = ctx.createGain();
     g.connect(master);
     var s = noiseSrc();
     var bp = ctx.createBiquadFilter();
     bp.type = "bandpass"; bp.frequency.value = 3400; bp.Q.value = 3;
     s.connect(bp); bp.connect(g);
-    env(s, g, t, 0.001, 0.045, 0.34);
+    env(s, g, t, 0.001, 0.045, 0.34 * v);
     s.start(t); s.stop(t + 0.08);
+  };
+
+  // 木头 / 纸 / 火柴盒：干而短的一下
+  S.tap = function (vol) {
+    if (!S.ready || !S.on) return;
+    var t = now(), v = vol === undefined ? 0.16 : vol;
+    var g = ctx.createGain();
+    g.connect(master);
+    var s = noiseSrc();
+    var bp = ctx.createBiquadFilter();
+    bp.type = "bandpass"; bp.frequency.value = 820 + Math.random() * 240; bp.Q.value = 1.4;
+    s.connect(bp); bp.connect(g);
+    env(s, g, t, 0.001, 0.055, v);
+    s.start(t); s.stop(t + 0.1);
+
+    var o = ctx.createOscillator(), og = ctx.createGain();
+    o.type = "triangle";
+    o.frequency.setValueAtTime(210, t);
+    o.frequency.exponentialRampToValueAtTime(120, t + 0.06);
+    o.connect(og); og.connect(master);
+    env(o, og, t, 0.001, 0.06, v * 0.5);
+    o.start(t); o.stop(t + 0.09);
+  };
+
+  // 器皿落到台面：闷响 + 一点点玻璃的余音
+  S.thud = function (vol) {
+    if (!S.ready || !S.on) return;
+    var t = now(), v = vol === undefined ? 0.2 : vol;
+    var o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = "sine";
+    o.frequency.setValueAtTime(150, t);
+    o.frequency.exponentialRampToValueAtTime(58, t + 0.12);
+    o.connect(g); g.connect(master);
+    env(o, g, t, 0.002, 0.13, v);
+    o.start(t); o.stop(t + 0.18);
+
+    var s = noiseSrc(), ng = ctx.createGain();
+    var lp = ctx.createBiquadFilter();
+    lp.type = "lowpass"; lp.frequency.value = 480;
+    s.connect(lp); lp.connect(ng); ng.connect(master);
+    env(s, ng, t, 0.002, 0.07, v * 0.7);
+    s.start(t); s.stop(t + 0.11);
+  };
+
+  /* 器材相碰：按材质选音色，vol 由撞击速度决定（0..1） */
+  S.contact = function (mat, vol) {
+    if (!S.ready || !S.on) return;
+    var v = Math.max(0.04, Math.min(1, vol === undefined ? 0.5 : vol));
+    if (mat === "glass") S.clink(0.06 + 0.20 * v);
+    else if (mat === "rubber") S.stopper(0.35 + 0.65 * v);
+    else if (mat === "metal" || mat === "iron") S.click(0.3 + 0.7 * v);
+    else if (mat === "wood") S.tap(0.06 + 0.16 * v);
+    else if (mat === "paper") S.tap(0.03 + 0.06 * v);
+    else S.thud(0.08 + 0.16 * v);
   };
 
   // 胶头：橡胶挤压
