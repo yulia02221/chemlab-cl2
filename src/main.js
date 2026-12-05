@@ -1001,6 +1001,8 @@
 
   function say(t) { if (AF.toast) AF.toast(t); }
   function asmOK() { return !AF.Assembly || AF.Assembly.isComplete(); }
+  // 探索模式：做错也照做，后果由仿真算出来，不拦、不提示对错。
+  function free() { return !AF.Modes || AF.Modes.getMode() === "explore"; }
   function P(x, y, z) { return new THREE.Vector3(x, y, z); }
 
   // 一次拖动里同一个动作只问一次守卫：否则手在目标区里晃一下就会刷出一串错误
@@ -1154,7 +1156,8 @@
       pose: { pos: wickPose, rot: { x: 0, y: 0, z: -0.5 } },
       enter: function (z) {
         z._done = false;
-        if (capOnLamp) { say("灯帽还盖着，先把它取下来"); return false; }
+        // 灯帽盖着时火柴够不到灯芯：这是物理上做不到，不是步骤顺序问题
+        if (capOnLamp) { say(free() ? "灯帽盖着，火柴够不到灯芯" : "灯帽还盖着，先把它取下来"); return false; }
         if (sim.lampOn) return false;
         return true;
       },
@@ -1175,15 +1178,32 @@
       pose: { pos: P(x, 12 + R2.spoonRest - 3.1, R2.rowZ), rot: { x: 0, y: 0, z: 0 } },
       enter: function (z) {
         z._done = false;
+        z._air = false;
         var s = sim.r2[k];
         if (s.stage !== 0) { say("已经点过了"); return false; }
-        if (s.plate < 0.9) { say("先把瓶口的玻璃片取下来"); return false; }
         if (s.drop > 0.1) { say("先把燃烧匙提回瓶口"); return false; }
+        if (s.plate < 0.9) {
+          if (!free()) { say("先把瓶口的玻璃片取下来"); return false; }
+          z._air = true;                    // 玻璃片还盖着：燃烧匙在空气里，碰不到氯气
+        }
         return true;
       },
       hold: function (z, dt, t) {
         if (!matchLit || z._done || t < 0.35) return;
         z._done = true;
+        if (z._air) {
+          if (sim.burnIgniteAir(k)) {
+            if (AF.Sound) AF.Sound.contact("wood", 0.4);
+            if (k === "na") {
+              say("钠在空气里烧起来了：黄色火焰，没有白烟");
+              if (AF.Modes) AF.Modes.event("AIR_BURN");
+            } else {
+              say(k === "cu" ? "铜丝在空气里点不着" : "铁丝在空气里点不着");
+              if (AF.Modes) AF.Modes.event("NO_IGNITE");
+            }
+          }
+          return;
+        }
         if (!tryGuard(k)) return;
         if (sim.burnIgnite(k)) {
           if (AF.Sound) AF.Sound.contact("wood", 0.4);
@@ -1197,19 +1217,35 @@
     pose: { pos: P(R2.h2X + 1.4, 12 + AF.COL_TOP - 3.2, R2.rowZ), rot: { x: 0, y: 0, z: 0 } },
     enter: function (z) {
       z._done = false;
+      z._blast = false; z._empty = false;
       var s = sim.r2.h2;
       if (s.stage >= 2) { say("氢气已经在燃烧了"); return false; }
-      if (s.stage === 0) { say("先打开止水夹通入氢气，把瓶里的空气排尽"); return false; }
-      if (s.purge < 1) {
-        say("空气还没排尽，现在点燃会爆炸");
-        if (!h2Warned && AF.Modes && !AF.Modes.silent) { h2Warned = true; AF.Modes.event("H2_NOT_PURGED"); }
-        return false;
+      if (!free()) {
+        if (s.stage === 0) { say("先打开止水夹通入氢气，把瓶里的空气排尽"); return false; }
+        if (s.purge < 1) {
+          say("空气还没排尽，现在点燃会爆炸");
+          if (!h2Warned && AF.Modes && !AF.Modes.silent) { h2Warned = true; AF.Modes.event("H2_NOT_PURGED"); }
+          return false;
+        }
+        return true;
       }
+      // 探索模式：照做。瓶里没氢气就白烧；空气没排尽就爆炸
+      z._empty = s.stage === 0;
+      z._blast = s.stage === 1 && s.purge < 1;
       return true;
     },
     hold: function (z, dt, t) {
       if (!matchLit || z._done || t < 0.35) return;
       z._done = true;
+      if (z._empty) { say("瓶里还没有氢气，火柴白烧了"); return; }
+      if (z._blast) {
+        if (sim.h2Explode()) {
+          if (AF.Sound) { AF.Sound.thud(1); AF.Sound.contact("glass", 1); }
+          say("氢气和空气混合后被点燃：爆炸了，瓶里的气体要重新排尽");
+          if (AF.Modes) AF.Modes.event("H2_BLAST");
+        }
+        return;
+      }
       if (!tryGuard("h2")) return;
       if (sim.h2Ignite()) {
         if (AF.Sound) AF.Sound.contact("wood", 0.4);
@@ -1228,9 +1264,10 @@
   });
 
   /* ---- 试剂瓶：拖到漏斗口 / 烧瓶口上方，按住不动就开始倒 */
-  function mPourHold(kind, t) {
-    var c = POUR[kind], R = REAGENT[kind];
+  function mPourHold(kind, t, cfg) {
+    var c = cfg || POUR[kind], R = REAGENT[kind];
     if (!mPour || mPour.kind !== kind) mPour = { kind: kind, fired: false, snd: false };
+    mPour.cfg = c;
     var ks = seg(t, 0.0, 0.6);
     R.rest.visible = ks > 0.001;
     R.stopper.visible = ks <= 0.001;
@@ -1248,7 +1285,10 @@
       if (AF.Sound) AF.Sound.stopPour();
       mPour.snd = false;
     }
-    if (!mPour.fired && t >= 1.3) { mPour.fired = true; c.sim(); }
+    if (!mPour.fired && t >= 1.3) {
+      mPour.fired = true;
+      if (c.sim() && c.done) c.done();
+    }
   }
 
   function stopManualPour() {
@@ -1258,12 +1298,38 @@
     R.stopper.visible = true;
     vfx.setStream(null);
     if (AF.Sound) AF.Sound.stopPour();
-    if (POUR[mPour.kind].lift) { liftK = 0; applyLift(); }
+    if (mPour.cfg.lift) { liftK = 0; applyLift(); }
     mPour = null;
   }
 
+  // 加错容器：仿真照做，后果自己出来（探索模式专用）
+  var POUR_WRONG = {
+    mno2: {                                   // 二氧化锰 → 分液漏斗
+      pose: { x: -36.0, y: 58.5, z: 0.0, rz: 1.85 },
+      from: new THREE.Vector3(-45.9, 53.0, 0),
+      to: new THREE.Vector3(-48.24, 51.7, 0),
+      lift: false, powder: true,
+      sim: function () { return sim.addMnO2ToSep(); },
+      done: function () {
+        say("二氧化锰倒进了分液漏斗");
+        if (AF.Modes) AF.Modes.event("MNO2_IN_SEP");
+      }
+    },
+    hcl: {                                    // 浓盐酸 → 烧瓶
+      pose: { x: -33.0, y: 40.5, z: 0.0, rz: 1.85 },
+      from: new THREE.Vector3(-44.0, 36.2, 0),
+      to: new THREE.Vector3(-47.5, 31.4, 0),
+      lift: true, powder: false,
+      sim: function () { return sim.pourHClToFlask(); },
+      done: function () {
+        say("浓盐酸直接倒进了烧瓶");
+        if (AF.Modes) AF.Modes.event("HCL_IN_FLASK");
+      }
+    }
+  };
+
   ["hcl", "mno2"].forEach(function (k) {
-    var c = POUR[k], R = REAGENT[k];
+    var c = POUR[k], R = REAGENT[k], w = POUR_WRONG[k];
     AF.Manual.add({
       id: k, kind: "carry", obj: R.bottle, mat: "glass", r: 3.0, carryZ: G.reagentZ,
       enabled: asmOK,
@@ -1275,13 +1341,25 @@
         enter: function () {
           if (k === "mno2" && sim.mno2Added) { say("二氧化锰已经加过了"); return false; }
           if (k === "hcl" && sim.hclAdded) { say("浓盐酸已经加过了"); return false; }
-          if (k === "mno2" && liftK < 0.6) {
+          // 探索模式下不拦：倒入的动作本来就会把双孔塞提起来
+          if (k === "mno2" && liftK < 0.6 && !free()) {
             say("瓶口被塞子堵着：先按住双孔塞往上提");
             return false;
           }
           return tryGuard(c.guard);
         },
-        hold: function (z, dt, t) { mPourHold(k, t); },
+        hold: function (z, dt, t) { mPourHold(k, t, c); },
+        leave: function () { stopManualPour(); }
+      }, {
+        id: "wrong", at: w.to.clone(), r: 5.5,
+        pose: { pos: P(w.pose.x, w.pose.y, w.pose.z), rot: { x: 0, y: 0, z: w.pose.rz } },
+        enter: function () {
+          if (!free()) return false;           // 标准模式不提供这条错路
+          if (k === "mno2" && (sim.mno2Added || sim.mno2InSep > 1e-9)) { say("二氧化锰已经加过了"); return false; }
+          if (k === "hcl" && (sim.hclAdded || sim.hclInFlask)) { say("浓盐酸已经加过了"); return false; }
+          return true;
+        },
+        hold: function (z, dt, t) { mPourHold(k, t, w); },
         leave: function () { stopManualPour(); }
       }]
     });
@@ -1352,8 +1430,10 @@
     AF.Manual.add({
       id: "spoon-" + k, kind: "progress", obj: row2[k].spoon, mat: "metal",
       axis: "down", pxRange: 110,
-      enabled: function () { var s = sim.r2[k]; return s.stage === 0 || s.stage === 2; },
-      why: function () { return "燃烧已经结束，燃烧匙不用再动"; },
+      enabled: function () { var s = sim.r2[k]; return s.stage === 0 || (s.stage === 2 && !s.inAir); },
+      why: function () {
+        return sim.r2[k].inAir ? "玻璃片还盖着，燃烧匙伸不进瓶里" : "燃烧已经结束，燃烧匙不用再动";
+      },
       get: function () { return sim.r2[k].drop; },
       set: function (v) { var s = sim.r2[k]; if (s.stage === 0 || s.stage === 2) s.drop = v; },
       commit: function (v) {

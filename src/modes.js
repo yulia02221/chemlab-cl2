@@ -319,6 +319,46 @@ window.AF = window.AF || {};
       effect: "爆炸",
       cause: "氢气和空气混合后点燃会爆炸，必须先通氢气把瓶里的空气排尽，再点燃。",
       hint: "先通入氢气排尽空气，再点燃。"
+    },
+    MNO2_IN_SEP: {
+      title: "二氧化锰加进了分液漏斗",
+      step: 2,
+      varName: "反应物位置",
+      effect: "产不出氯气",
+      cause: "二氧化锰应该加在圆底烧瓶里。倒进分液漏斗后，烧瓶里没有反应物，加盐酸、加热也产不出氯气；盐酸和二氧化锰在漏斗里相遇，常温下缓慢反应，氯气从漏斗口逸出到空气中。",
+      hint: "二氧化锰要加在圆底烧瓶里。"
+    },
+    HCL_IN_FLASK: {
+      title: "浓盐酸直接倒进了烧瓶",
+      step: 3,
+      varName: "滴加控制",
+      effect: "反应失控",
+      cause: "浓盐酸应该加在分液漏斗里，靠活塞控制滴加。直接倒进烧瓶后，反应一旦开始就停不下来，产气会很快。",
+      hint: "浓盐酸要加在分液漏斗里，用活塞控制滴加。"
+    },
+    AIR_BURN: {
+      title: "钠在空气中燃烧",
+      step: 8,
+      varName: "氯气",
+      effect: "没有白烟",
+      cause: "玻璃片还盖着时点燃，钠碰不到氯气，只能在空气里燃烧，生成过氧化钠，没有氯化钠白烟。",
+      hint: "先取下瓶口的玻璃片，让钠在氯气里燃烧。"
+    },
+    NO_IGNITE: {
+      title: "铜丝 / 铁丝在空气里点不着",
+      step: 9,
+      varName: "氯气",
+      effect: "点不着",
+      cause: "铜丝和铁丝在空气里点不着，只有在氯气里才能燃烧。玻璃片还盖着时，燃烧匙碰不到氯气。",
+      hint: "先取下瓶口的玻璃片，再在氯气里点燃。"
+    },
+    H2_BLAST: {
+      title: "氢气爆炸",
+      step: 12,
+      varName: "氢气纯度",
+      effect: "爆炸",
+      cause: "瓶里的空气还没排尽就点燃，氢气和空气的混合物爆炸。爆炸后瓶内气体重新混合，必须重新通氢把空气排尽。",
+      hint: "先通氢气把空气排尽，再点燃。"
     }
   };
 
@@ -727,6 +767,12 @@ window.AF = window.AF || {};
     if (!sim.leakChecked) add(ERR.NO_LEAKCHECK);
     if (sim.shutOrderOk === false) add(ERR.ORDER_SHUTDOWN);
     if (!sim.mno2Added) add(ERR.NO_MNO2);
+    // 做错的操作：仿真照常算，核验时如实报出来
+    if (sim.mno2InSep > 1e-9) add(ERR.MNO2_IN_SEP);
+    if (sim.hclInFlask) add(ERR.HCL_IN_FLASK);
+    if (sim.h2Blasts > 0) add(ERR.H2_BLAST);
+    if (sim.airBurn.na) add(ERR.AIR_BURN);
+    if (sim.airBurn.cu || sim.airBurn.fe) add(ERR.NO_IGNITE);
     st.log.forEach(function (e) {
       if (e.code === "REPEAT_ADD") add(ERR.REPEAT_ADD);
       if (e.code === "TEST_EARLY") add(ERR.TEST_EARLY);
@@ -743,6 +789,7 @@ window.AF = window.AF || {};
     // 风险：氯气逸出或吸收液耗尽
     var risks = [];
     if (sim.escape > 1e-4) risks.push("有氯气逸出到空气中（吸收液已耗尽）。");
+    if (sim.sepGas > 1e-6) risks.push("分液漏斗里的二氧化锰与浓盐酸反应，氯气从漏斗口逸出到空气中。");
     if (!sim.reacted) risks.push("没有真正发生过反应。");
 
     var score = 100 - st.errors * 10 - st.hintsUsed * 5;

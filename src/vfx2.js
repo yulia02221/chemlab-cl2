@@ -245,14 +245,22 @@ window.AF = window.AF || {};
       u.uTop.value = fogBase + 7.4;
       u.uTime.value = t;
     });
-    var hf = hs.flame;
-    row.h2.flame.visible = hf > 0.02;
-    if (row.h2.flame.visible) {
+    var hf = hs.flame, bl = sim.h2Blast || 0;
+    if (bl > 0.01) {
+      // 空气没排尽就点燃：一下刺眼的闪光，随后瓶口一团白雾
+      row.h2.flame.visible = true;
+      row.h2.flame.material.uniforms.uOpacity.value = H.fogBase * Math.min(1, bl * 1.5);
+      var bs = 1.5 + 2.6 * bl;
+      row.h2.flame.scale.set(bs, bs * (0.8 + 0.7 * bl), bs);
+      row.h2.light.intensity = 4.5 * bl;
+    } else if (hf > 0.02) {
+      row.h2.flame.visible = true;
       var hj = 1 + 0.07 * Math.sin(t * 19.1) + 0.03 * Math.sin(t * 37.7);
       row.h2.flame.material.uniforms.uOpacity.value = H.fogBase * hf;
       row.h2.flame.scale.set(1, (0.55 + 0.45 * hf) * hj, 1);
       row.h2.light.intensity = 1.10 * hf * hj;
     } else {
+      row.h2.flame.visible = false;
       row.h2.light.intensity = 0;
     }
 

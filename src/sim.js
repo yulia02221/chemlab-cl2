@@ -25,6 +25,7 @@ window.AF = window.AF || {};
   var HCL_CARRY = 0.055;    // 每生成 1 mol Cl₂ 夹带的 HCl
   var WASH1_PASS = 0.03;    // 饱和食盐水未能除尽的 HCl 比例
   var LEAK = 0.34;          // 未检漏时接口漏失的 Cl₂ 比例
+  var SEP_RT = 0.08;        // 分液漏斗不加热：MnO₂ + 浓 HCl 常温反应的相对速率
   var TAU_FLASK = 1.4, TAU_WASH = 0.8;
 
   function Sim() { this.reset(); }
@@ -49,7 +50,7 @@ window.AF = window.AF || {};
   function mkBurn() {
     return { stage: 0, t: 0, plate: 0, lit: false, flame: 0, drop: 0,
              burn: 0, smoke: 0, cl2: 1, water: 0, sol: 0, back: 0, done: false,
-             hold: false, needWater: false, auto: false };
+             hold: false, needWater: false, auto: false, inAir: false, failed: false };
   }
 
   Sim.prototype.reset = function () {
@@ -64,6 +65,15 @@ window.AF = window.AF || {};
     this.vSep = 0;           // 分液漏斗里的浓盐酸 L
     this.mno2Added = false;  // 药品是否已加入（试剂量会被耗尽，不能用余量判断）
     this.hclAdded = false;
+    /* 做错的操作留下的真实状态：仿真照常算，后果自己出来 */
+    this.mno2InSep = 0;      // mol，误倒进分液漏斗的二氧化锰
+    this.hclInFlask = false; // 浓盐酸直接倒进了烧瓶（没经分液漏斗滴加）
+    this.sepGas = 0;         // 漏斗里反应逸出的氯气累计 mol
+    this.sepFlow = 0;        // 漏斗口逸出速率 mol/s（现象用）
+    this.reactedSep = false; // 漏斗里真的发生过反应
+    this.h2Blasts = 0;       // 氢气爆炸次数
+    this.h2Blast = 0;        // 爆炸闪光 1 → 0
+    this.airBurn = { na: false, cu: false, fe: false };  // 燃烧匙在空气里点的
     this.vFlask = 0;         // 烧瓶里的液体 L
     this.nHcl = 0;           // 烧瓶里的 HCl mol
     this.cockOpen = false;
@@ -154,6 +164,34 @@ window.AF = window.AF || {};
     return true;
   };
 
+  /* ---- 做错的操作：仿真不拦，照真实规律算后果 */
+  // 二氧化锰倒进了分液漏斗：粉末留在漏斗里，烧瓶里没有反应物
+  Sim.prototype.addMnO2ToSep = function () {
+    if (this.mno2InSep > 1e-9 || this.mno2Added) return false;
+    this.mno2InSep = this.P.nMnO2;
+    return true;
+  };
+
+  // 浓盐酸直接倒进烧瓶：没有分液漏斗滴加，反应一旦开始就停不下来
+  Sim.prototype.pourHClToFlask = function () {
+    if (this.hclInFlask || this.hclAdded) return false;
+    this.hclInFlask = true;
+    this.vFlask += VHCL0;
+    this.nHcl += VHCL0 * this.P.cHCl;
+    return true;
+  };
+
+  // 空气没排尽就点燃氢气：氢气和空气混合后点燃会爆炸，瓶内气体重新混合
+  Sim.prototype.h2Explode = function () {
+    var s = this.r2.h2;
+    if (s.stage !== 1 || s.purge >= 1) return false;
+    this.h2Blasts++;
+    this.h2Blast = 1;
+    s.stage = 1; s.t = 0; s.purge = 0;
+    s.lit = false; s.flame = 0; s.burn = 0; s.fog = 0.9;
+    return true;
+  };
+
   /* ---- 后排：金属在氯气中燃烧。kind = na | cu | fe */
   Sim.prototype.burn = function (kind) {
     var s = this.r2[kind];
@@ -172,6 +210,20 @@ window.AF = window.AF || {};
     s.t = 0;
     s.lit = true;
     s.hold = true;
+    return true;
+  };
+
+  // 玻璃片还盖着就把燃烧匙点着了：匙在空气里，碰不到氯气。
+  // 钠在空气里照样燃烧（黄焰、生成过氧化钠，没有白烟）；铜丝、铁丝在空气里点不着。
+  Sim.prototype.burnIgniteAir = function (kind) {
+    var s = this.r2[kind];
+    if (!s || s.stage !== 0) return false;
+    s.stage = 2;
+    s.t = 0;
+    s.inAir = true;
+    s.hold = false;
+    s.lit = kind === "na";
+    this.airBurn[kind] = true;
     return true;
   };
 
@@ -298,6 +350,20 @@ window.AF = window.AF || {};
     this.nMnO2 = Math.max(0, this.nMnO2 - r * dt);
     this.hclGen += r * HCL_CARRY * dt;
 
+    /* ---- 误把二氧化锰倒进了分液漏斗：漏斗不加热，常温下与浓盐酸缓慢反应，
+     * 生成的氯气从漏斗口直接逸出到空气里，不经过后面的气路。 */
+    var rSep = 0;
+    if (this.mno2InSep > 1e-9 && this.vSep > 1e-7 && !this.diluteAcid) {
+      rSep = K0 * this.mno2InSep * this.P.cHCl * SEP_RT * dt;
+      rSep = Math.min(rSep, this.vSep * this.P.cHCl / 4, this.mno2InSep);
+      this.vSep -= rSep * 4 / this.P.cHCl;
+      this.mno2InSep -= rSep;
+      this.sepGas += rSep;
+      if (rSep > 1e-12) this.reactedSep = true;
+    }
+    this.sepFlow = AF.damp(this.sepFlow, dt > 0 ? rSep / dt : 0, 6, dt);
+    this.h2Blast = Math.max(0, this.h2Blast - dt * 0.9);
+
     /* ---- 气路 */
     this.gFlask += r * dt;
     var out0 = this.gFlask / TAU_FLASK * dt;
@@ -410,6 +476,17 @@ window.AF = window.AF || {};
       s.plate = Math.min(1, s.t / T_PLATE);
       if (s.t >= T_PLATE) { s.stage = 2; s.t = 0; }
     } else if (s.stage === 2) {                // 在瓶口上方点燃
+      if (s.inAir) {
+        // 玻璃片还盖着：匙在空气里。铜丝、铁丝点不着；钠在空气里烧完（黄焰、无白烟）
+        if (kind !== "na") {
+          if (s.t >= T_IGN) { s.lit = false; s.flame = 0; s.stage = 6; s.t = 0; s.done = true; s.failed = true; }
+          return;
+        }
+        s.lit = true;
+        s.flame = Math.min(1, s.t / T_IGN);
+        if (s.t >= T_IGN) { s.stage = 4; s.t = 0; }
+        return;
+      }
       s.lit = true;
       s.flame = Math.min(1, s.t / T_IGN);
       if (s.hold) { s.t = Math.min(s.t, T_IGN); return; }   // 手动：停在瓶口等学生降匙
@@ -420,8 +497,8 @@ window.AF = window.AF || {};
     } else if (s.stage === 4) {                // 燃烧
       var k = Math.min(1, s.t / T_BURN);
       s.burn = k;
-      s.smoke = AF.smooth(0, 0.35, k) * (1 - 0.30 * AF.smooth(0.85, 1, k));
-      s.cl2 = 1 - AF.smooth(0.05, 0.75, k);
+      s.smoke = s.inAir ? 0 : AF.smooth(0, 0.35, k) * (1 - 0.30 * AF.smooth(0.85, 1, k));
+      s.cl2 = s.inAir ? 1 : 1 - AF.smooth(0.05, 0.75, k);
       s.flame = 1 - AF.smooth(0.90, 1, k);
       if (s.t >= T_BURN) {
         s.flame = 0;
@@ -454,6 +531,7 @@ window.AF = window.AF || {};
       // 排尽空气后停在这里等学生点火：不能自动进入点燃阶段
       s.t += dt;
       s.purge = Math.min(1, s.t / T_PURGE);
+      s.fog = Math.max(0, s.fog - dt * 0.4);    // 爆炸留下的白雾慢慢散
     } else if (s.stage === 2) {
       s.t += dt;
       s.lit = true;

@@ -14613,6 +14613,7 @@ window.AF = window.AF || {};
   var HCL_CARRY = 0.055;    // 每生成 1 mol Cl₂ 夹带的 HCl
   var WASH1_PASS = 0.03;    // 饱和食盐水未能除尽的 HCl 比例
   var LEAK = 0.34;          // 未检漏时接口漏失的 Cl₂ 比例
+  var SEP_RT = 0.08;        // 分液漏斗不加热：MnO₂ + 浓 HCl 常温反应的相对速率
   var TAU_FLASK = 1.4, TAU_WASH = 0.8;
 
   function Sim() { this.reset(); }
@@ -14637,7 +14638,7 @@ window.AF = window.AF || {};
   function mkBurn() {
     return { stage: 0, t: 0, plate: 0, lit: false, flame: 0, drop: 0,
              burn: 0, smoke: 0, cl2: 1, water: 0, sol: 0, back: 0, done: false,
-             hold: false, needWater: false, auto: false };
+             hold: false, needWater: false, auto: false, inAir: false, failed: false };
   }
 
   Sim.prototype.reset = function () {
@@ -14652,6 +14653,15 @@ window.AF = window.AF || {};
     this.vSep = 0;           // 分液漏斗里的浓盐酸 L
     this.mno2Added = false;  // 药品是否已加入（试剂量会被耗尽，不能用余量判断）
     this.hclAdded = false;
+    /* 做错的操作留下的真实状态：仿真照常算，后果自己出来 */
+    this.mno2InSep = 0;      // mol，误倒进分液漏斗的二氧化锰
+    this.hclInFlask = false; // 浓盐酸直接倒进了烧瓶（没经分液漏斗滴加）
+    this.sepGas = 0;         // 漏斗里反应逸出的氯气累计 mol
+    this.sepFlow = 0;        // 漏斗口逸出速率 mol/s（现象用）
+    this.reactedSep = false; // 漏斗里真的发生过反应
+    this.h2Blasts = 0;       // 氢气爆炸次数
+    this.h2Blast = 0;        // 爆炸闪光 1 → 0
+    this.airBurn = { na: false, cu: false, fe: false };  // 燃烧匙在空气里点的
     this.vFlask = 0;         // 烧瓶里的液体 L
     this.nHcl = 0;           // 烧瓶里的 HCl mol
     this.cockOpen = false;
@@ -14742,6 +14752,34 @@ window.AF = window.AF || {};
     return true;
   };
 
+  /* ---- 做错的操作：仿真不拦，照真实规律算后果 */
+  // 二氧化锰倒进了分液漏斗：粉末留在漏斗里，烧瓶里没有反应物
+  Sim.prototype.addMnO2ToSep = function () {
+    if (this.mno2InSep > 1e-9 || this.mno2Added) return false;
+    this.mno2InSep = this.P.nMnO2;
+    return true;
+  };
+
+  // 浓盐酸直接倒进烧瓶：没有分液漏斗滴加，反应一旦开始就停不下来
+  Sim.prototype.pourHClToFlask = function () {
+    if (this.hclInFlask || this.hclAdded) return false;
+    this.hclInFlask = true;
+    this.vFlask += VHCL0;
+    this.nHcl += VHCL0 * this.P.cHCl;
+    return true;
+  };
+
+  // 空气没排尽就点燃氢气：氢气和空气混合后点燃会爆炸，瓶内气体重新混合
+  Sim.prototype.h2Explode = function () {
+    var s = this.r2.h2;
+    if (s.stage !== 1 || s.purge >= 1) return false;
+    this.h2Blasts++;
+    this.h2Blast = 1;
+    s.stage = 1; s.t = 0; s.purge = 0;
+    s.lit = false; s.flame = 0; s.burn = 0; s.fog = 0.9;
+    return true;
+  };
+
   /* ---- 后排：金属在氯气中燃烧。kind = na | cu | fe */
   Sim.prototype.burn = function (kind) {
     var s = this.r2[kind];
@@ -14760,6 +14798,20 @@ window.AF = window.AF || {};
     s.t = 0;
     s.lit = true;
     s.hold = true;
+    return true;
+  };
+
+  // 玻璃片还盖着就把燃烧匙点着了：匙在空气里，碰不到氯气。
+  // 钠在空气里照样燃烧（黄焰、生成过氧化钠，没有白烟）；铜丝、铁丝在空气里点不着。
+  Sim.prototype.burnIgniteAir = function (kind) {
+    var s = this.r2[kind];
+    if (!s || s.stage !== 0) return false;
+    s.stage = 2;
+    s.t = 0;
+    s.inAir = true;
+    s.hold = false;
+    s.lit = kind === "na";
+    this.airBurn[kind] = true;
     return true;
   };
 
@@ -14886,6 +14938,20 @@ window.AF = window.AF || {};
     this.nMnO2 = Math.max(0, this.nMnO2 - r * dt);
     this.hclGen += r * HCL_CARRY * dt;
 
+    /* ---- 误把二氧化锰倒进了分液漏斗：漏斗不加热，常温下与浓盐酸缓慢反应，
+     * 生成的氯气从漏斗口直接逸出到空气里，不经过后面的气路。 */
+    var rSep = 0;
+    if (this.mno2InSep > 1e-9 && this.vSep > 1e-7 && !this.diluteAcid) {
+      rSep = K0 * this.mno2InSep * this.P.cHCl * SEP_RT * dt;
+      rSep = Math.min(rSep, this.vSep * this.P.cHCl / 4, this.mno2InSep);
+      this.vSep -= rSep * 4 / this.P.cHCl;
+      this.mno2InSep -= rSep;
+      this.sepGas += rSep;
+      if (rSep > 1e-12) this.reactedSep = true;
+    }
+    this.sepFlow = AF.damp(this.sepFlow, dt > 0 ? rSep / dt : 0, 6, dt);
+    this.h2Blast = Math.max(0, this.h2Blast - dt * 0.9);
+
     /* ---- 气路 */
     this.gFlask += r * dt;
     var out0 = this.gFlask / TAU_FLASK * dt;
@@ -14998,6 +15064,17 @@ window.AF = window.AF || {};
       s.plate = Math.min(1, s.t / T_PLATE);
       if (s.t >= T_PLATE) { s.stage = 2; s.t = 0; }
     } else if (s.stage === 2) {                // 在瓶口上方点燃
+      if (s.inAir) {
+        // 玻璃片还盖着：匙在空气里。铜丝、铁丝点不着；钠在空气里烧完（黄焰、无白烟）
+        if (kind !== "na") {
+          if (s.t >= T_IGN) { s.lit = false; s.flame = 0; s.stage = 6; s.t = 0; s.done = true; s.failed = true; }
+          return;
+        }
+        s.lit = true;
+        s.flame = Math.min(1, s.t / T_IGN);
+        if (s.t >= T_IGN) { s.stage = 4; s.t = 0; }
+        return;
+      }
       s.lit = true;
       s.flame = Math.min(1, s.t / T_IGN);
       if (s.hold) { s.t = Math.min(s.t, T_IGN); return; }   // 手动：停在瓶口等学生降匙
@@ -15008,8 +15085,8 @@ window.AF = window.AF || {};
     } else if (s.stage === 4) {                // 燃烧
       var k = Math.min(1, s.t / T_BURN);
       s.burn = k;
-      s.smoke = AF.smooth(0, 0.35, k) * (1 - 0.30 * AF.smooth(0.85, 1, k));
-      s.cl2 = 1 - AF.smooth(0.05, 0.75, k);
+      s.smoke = s.inAir ? 0 : AF.smooth(0, 0.35, k) * (1 - 0.30 * AF.smooth(0.85, 1, k));
+      s.cl2 = s.inAir ? 1 : 1 - AF.smooth(0.05, 0.75, k);
       s.flame = 1 - AF.smooth(0.90, 1, k);
       if (s.t >= T_BURN) {
         s.flame = 0;
@@ -15042,6 +15119,7 @@ window.AF = window.AF || {};
       // 排尽空气后停在这里等学生点火：不能自动进入点燃阶段
       s.t += dt;
       s.purge = Math.min(1, s.t / T_PURGE);
+      s.fog = Math.max(0, s.fog - dt * 0.4);    // 爆炸留下的白雾慢慢散
     } else if (s.stage === 2) {
       s.t += dt;
       s.lit = true;
@@ -15484,6 +15562,13 @@ window.AF = window.AF || {};
       this.sepMen.visible = false;
       lab.sep.add(this.sepMen);
 
+      // 误把二氧化锰倒进分液漏斗：粉末堆在漏斗底部（探索模式做错时的真实后果）
+      this.sepPowder = new THREE.Mesh(new THREE.BufferGeometry(), M.mno2);
+      this.sepPowder.renderOrder = 28.5;
+      this.sepPowder.visible = false;
+      lab.sep.add(this.sepPowder);
+      lab.refractHide.push(this.sepPowder);
+
       /* ---------------- 洗气瓶：饱和食盐水 / 浓硫酸 ---------------- */
       this.wash1Mat = AF.liquidGlass(new THREE.MeshPhysicalMaterial({
         color: AF.lin(0x06090b), metalness: 0, roughness: 0.04, transparent: true, opacity: 0.30,
@@ -15550,6 +15635,26 @@ window.AF = window.AF || {};
       [this.gasLeak.u, this.gasLeak.uf].forEach(function (u) {
         u.uRFix.value = 2.0;
         u.uAxis.value.set(leakW.x, leakW.z);
+        u.uRadial.value = 1;
+      });
+
+      // 漏斗里的二氧化锰与浓盐酸反应：氯气从漏斗口逸出（没有容器约束，按羽流衰减）
+      this.gasSep = AF.makeGasPair(lab.sep,
+        { pale: GAS.pale, deep: GAS.deep, sigma: 0.045, scale: 2.4 });
+      this.gasSep.back.geometry = this.gasSep.front.geometry =
+        new THREE.SphereGeometry(3.4, 20, 14);
+      var sepW = new THREE.Vector3();
+      lab.sep.updateWorldMatrix(true, false);
+      lab.sep.getWorldPosition(sepW);
+      this.sepMouthY = 51.7;                    // 分液漏斗口的世界 y（浓盐酸就是倒在这里）
+      this.gasSep.back.position.set(0, this.sepMouthY + 3.0 - sepW.y, 0);
+      this.gasSep.front.position.copy(this.gasSep.back.position);
+      this.gasSep.back.renderOrder = 33;
+      this.gasSep.front.renderOrder = 34;
+      this.gasSep.back.visible = this.gasSep.front.visible = false;
+      [this.gasSep.u, this.gasSep.uf].forEach(function (u) {
+        u.uRFix.value = 2.0;
+        u.uAxis.value.set(sepW.x, sepW.z);
         u.uRadial.value = 1;
       });
 
@@ -15705,7 +15810,7 @@ window.AF = window.AF || {};
       scene.add(this.stream);
 
       /* ---------------- 状态缓存 ---------------- */
-      this.last = { flaskH: -1, sepH: -1, collectTop: -1, propTop: -1, powder: -1 };
+      this.last = { flaskH: -1, sepH: -1, collectTop: -1, propTop: -1, powder: -1, sepPowder: -1 };
 
       return this;
     },
@@ -15817,6 +15922,24 @@ window.AF = window.AF || {};
         this.sepMen.visible = !!sg;
       }
 
+      /* ---- 误倒进分液漏斗的二氧化锰 */
+      var spk = sim.mno2InSep > 1e-6 ? 1 : 0;
+      if (spk !== L.sepPowder) {
+        L.sepPowder = spk;
+        this.sepPowder.visible = !!spk;
+        if (spk) this.buildSepPowder();
+      }
+
+      /* ---- 漏斗口逸出的氯气 */
+      var sepAmt = AF.clamp((sim.sepFlow || 0) / 1.2e-4, 0, 1);
+      this.gasSep.back.visible = this.gasSep.front.visible = sepAmt > 0.01;
+      var self = this;
+      [this.gasSep.u, this.gasSep.uf].forEach(function (u) {
+        u.uAmt.value = sepAmt;
+        u.uBase.value = self.sepMouthY - 0.4;
+        u.uTop.value = self.sepMouthY + 6.4;
+      });
+
       /* ---- 气体体积 */
       var gasY0 = 0.16 + fh;
       this.setGas(this.gasFlask, AF.FLASK_INNER, gasY0 + 0.05, 15.70,
@@ -15843,7 +15966,7 @@ window.AF = window.AF || {};
 
       var t = this.time;
       [this.gasFlask, this.gasWash1, this.gasWash2, this.gasCollect,
-       this.gasProp, this.gasLeak].forEach(function (p) {
+       this.gasProp, this.gasLeak, this.gasSep].forEach(function (p) {
         p.u.uTime.value = t; p.uf.uTime.value = t;
       });
 
@@ -16001,6 +16124,21 @@ window.AF = window.AF || {};
       this.grain.instanceMatrix.needsUpdate = true;
     },
 
+    buildSepPowder: function () {
+      var y0 = AF.SEP_BODY_Y0, yp = y0 + 0.62;
+      var pts = [[0.0005, y0]];
+      for (var i = 0; i <= 8; i++) {
+        var y = y0 + (yp - y0) * (i / 8);
+        pts.push([AF.sepInnerR(y), y]);
+      }
+      var rTop = AF.sepInnerR(yp);
+      pts.push([rTop * 0.70, yp + 0.08]);
+      pts.push([rTop * 0.36, yp + 0.14]);
+      pts.push([0.0005, yp + 0.16]);
+      this.sepPowder.geometry.dispose();
+      this.sepPowder.geometry = AF.lathe(pts, 40);
+    },
+
     /* -------------------------------------------------- 倒药液流 */
     setStream: function (a, b) {
       if (!a) { this.stream.visible = false; return; }
@@ -16016,7 +16154,9 @@ window.AF = window.AF || {};
     reset: function () {
       this.last.flaskH = -1; this.last.sepH = -1;
       this.last.collectTop = -1; this.last.propTop = -1;
-      this.last.powder = -1;
+      this.last.powder = -1; this.last.sepPowder = -1;
+      this.sepPowder.visible = false;
+      this.gasSep.back.visible = this.gasSep.front.visible = false;
       this.bFlask.clear(); this.bWash1.clear(); this.bWash2.clear(); this.bTail.clear();
       (this.tubeGas || []).forEach(function (g) { g.amt = 0; g.mesh.visible = false; });
       this.stream.visible = false;
@@ -16713,14 +16853,22 @@ window.AF = window.AF || {};
       u.uTop.value = fogBase + 7.4;
       u.uTime.value = t;
     });
-    var hf = hs.flame;
-    row.h2.flame.visible = hf > 0.02;
-    if (row.h2.flame.visible) {
+    var hf = hs.flame, bl = sim.h2Blast || 0;
+    if (bl > 0.01) {
+      // 空气没排尽就点燃：一下刺眼的闪光，随后瓶口一团白雾
+      row.h2.flame.visible = true;
+      row.h2.flame.material.uniforms.uOpacity.value = H.fogBase * Math.min(1, bl * 1.5);
+      var bs = 1.5 + 2.6 * bl;
+      row.h2.flame.scale.set(bs, bs * (0.8 + 0.7 * bl), bs);
+      row.h2.light.intensity = 4.5 * bl;
+    } else if (hf > 0.02) {
+      row.h2.flame.visible = true;
       var hj = 1 + 0.07 * Math.sin(t * 19.1) + 0.03 * Math.sin(t * 37.7);
       row.h2.flame.material.uniforms.uOpacity.value = H.fogBase * hf;
       row.h2.flame.scale.set(1, (0.55 + 0.45 * hf) * hj, 1);
       row.h2.light.intensity = 1.10 * hf * hj;
     } else {
+      row.h2.flame.visible = false;
       row.h2.light.intensity = 0;
     }
 
@@ -18998,6 +19146,46 @@ window.AF = window.AF || {};
       effect: "爆炸",
       cause: "氢气和空气混合后点燃会爆炸，必须先通氢气把瓶里的空气排尽，再点燃。",
       hint: "先通入氢气排尽空气，再点燃。"
+    },
+    MNO2_IN_SEP: {
+      title: "二氧化锰加进了分液漏斗",
+      step: 2,
+      varName: "反应物位置",
+      effect: "产不出氯气",
+      cause: "二氧化锰应该加在圆底烧瓶里。倒进分液漏斗后，烧瓶里没有反应物，加盐酸、加热也产不出氯气；盐酸和二氧化锰在漏斗里相遇，常温下缓慢反应，氯气从漏斗口逸出到空气中。",
+      hint: "二氧化锰要加在圆底烧瓶里。"
+    },
+    HCL_IN_FLASK: {
+      title: "浓盐酸直接倒进了烧瓶",
+      step: 3,
+      varName: "滴加控制",
+      effect: "反应失控",
+      cause: "浓盐酸应该加在分液漏斗里，靠活塞控制滴加。直接倒进烧瓶后，反应一旦开始就停不下来，产气会很快。",
+      hint: "浓盐酸要加在分液漏斗里，用活塞控制滴加。"
+    },
+    AIR_BURN: {
+      title: "钠在空气中燃烧",
+      step: 8,
+      varName: "氯气",
+      effect: "没有白烟",
+      cause: "玻璃片还盖着时点燃，钠碰不到氯气，只能在空气里燃烧，生成过氧化钠，没有氯化钠白烟。",
+      hint: "先取下瓶口的玻璃片，让钠在氯气里燃烧。"
+    },
+    NO_IGNITE: {
+      title: "铜丝 / 铁丝在空气里点不着",
+      step: 9,
+      varName: "氯气",
+      effect: "点不着",
+      cause: "铜丝和铁丝在空气里点不着，只有在氯气里才能燃烧。玻璃片还盖着时，燃烧匙碰不到氯气。",
+      hint: "先取下瓶口的玻璃片，再在氯气里点燃。"
+    },
+    H2_BLAST: {
+      title: "氢气爆炸",
+      step: 12,
+      varName: "氢气纯度",
+      effect: "爆炸",
+      cause: "瓶里的空气还没排尽就点燃，氢气和空气的混合物爆炸。爆炸后瓶内气体重新混合，必须重新通氢把空气排尽。",
+      hint: "先通氢气把空气排尽，再点燃。"
     }
   };
 
@@ -19406,6 +19594,12 @@ window.AF = window.AF || {};
     if (!sim.leakChecked) add(ERR.NO_LEAKCHECK);
     if (sim.shutOrderOk === false) add(ERR.ORDER_SHUTDOWN);
     if (!sim.mno2Added) add(ERR.NO_MNO2);
+    // 做错的操作：仿真照常算，核验时如实报出来
+    if (sim.mno2InSep > 1e-9) add(ERR.MNO2_IN_SEP);
+    if (sim.hclInFlask) add(ERR.HCL_IN_FLASK);
+    if (sim.h2Blasts > 0) add(ERR.H2_BLAST);
+    if (sim.airBurn.na) add(ERR.AIR_BURN);
+    if (sim.airBurn.cu || sim.airBurn.fe) add(ERR.NO_IGNITE);
     st.log.forEach(function (e) {
       if (e.code === "REPEAT_ADD") add(ERR.REPEAT_ADD);
       if (e.code === "TEST_EARLY") add(ERR.TEST_EARLY);
@@ -19422,6 +19616,7 @@ window.AF = window.AF || {};
     // 风险：氯气逸出或吸收液耗尽
     var risks = [];
     if (sim.escape > 1e-4) risks.push("有氯气逸出到空气中（吸收液已耗尽）。");
+    if (sim.sepGas > 1e-6) risks.push("分液漏斗里的二氧化锰与浓盐酸反应，氯气从漏斗口逸出到空气中。");
     if (!sim.reacted) risks.push("没有真正发生过反应。");
 
     var score = 100 - st.errors * 10 - st.hintsUsed * 5;
@@ -22567,6 +22762,8 @@ window.AF = window.AF || {};
 
   function say(t) { if (AF.toast) AF.toast(t); }
   function asmOK() { return !AF.Assembly || AF.Assembly.isComplete(); }
+  // 探索模式：做错也照做，后果由仿真算出来，不拦、不提示对错。
+  function free() { return !AF.Modes || AF.Modes.getMode() === "explore"; }
   function P(x, y, z) { return new THREE.Vector3(x, y, z); }
 
   // 一次拖动里同一个动作只问一次守卫：否则手在目标区里晃一下就会刷出一串错误
@@ -22720,7 +22917,8 @@ window.AF = window.AF || {};
       pose: { pos: wickPose, rot: { x: 0, y: 0, z: -0.5 } },
       enter: function (z) {
         z._done = false;
-        if (capOnLamp) { say("灯帽还盖着，先把它取下来"); return false; }
+        // 灯帽盖着时火柴够不到灯芯：这是物理上做不到，不是步骤顺序问题
+        if (capOnLamp) { say(free() ? "灯帽盖着，火柴够不到灯芯" : "灯帽还盖着，先把它取下来"); return false; }
         if (sim.lampOn) return false;
         return true;
       },
@@ -22741,15 +22939,32 @@ window.AF = window.AF || {};
       pose: { pos: P(x, 12 + R2.spoonRest - 3.1, R2.rowZ), rot: { x: 0, y: 0, z: 0 } },
       enter: function (z) {
         z._done = false;
+        z._air = false;
         var s = sim.r2[k];
         if (s.stage !== 0) { say("已经点过了"); return false; }
-        if (s.plate < 0.9) { say("先把瓶口的玻璃片取下来"); return false; }
         if (s.drop > 0.1) { say("先把燃烧匙提回瓶口"); return false; }
+        if (s.plate < 0.9) {
+          if (!free()) { say("先把瓶口的玻璃片取下来"); return false; }
+          z._air = true;                    // 玻璃片还盖着：燃烧匙在空气里，碰不到氯气
+        }
         return true;
       },
       hold: function (z, dt, t) {
         if (!matchLit || z._done || t < 0.35) return;
         z._done = true;
+        if (z._air) {
+          if (sim.burnIgniteAir(k)) {
+            if (AF.Sound) AF.Sound.contact("wood", 0.4);
+            if (k === "na") {
+              say("钠在空气里烧起来了：黄色火焰，没有白烟");
+              if (AF.Modes) AF.Modes.event("AIR_BURN");
+            } else {
+              say(k === "cu" ? "铜丝在空气里点不着" : "铁丝在空气里点不着");
+              if (AF.Modes) AF.Modes.event("NO_IGNITE");
+            }
+          }
+          return;
+        }
         if (!tryGuard(k)) return;
         if (sim.burnIgnite(k)) {
           if (AF.Sound) AF.Sound.contact("wood", 0.4);
@@ -22763,19 +22978,35 @@ window.AF = window.AF || {};
     pose: { pos: P(R2.h2X + 1.4, 12 + AF.COL_TOP - 3.2, R2.rowZ), rot: { x: 0, y: 0, z: 0 } },
     enter: function (z) {
       z._done = false;
+      z._blast = false; z._empty = false;
       var s = sim.r2.h2;
       if (s.stage >= 2) { say("氢气已经在燃烧了"); return false; }
-      if (s.stage === 0) { say("先打开止水夹通入氢气，把瓶里的空气排尽"); return false; }
-      if (s.purge < 1) {
-        say("空气还没排尽，现在点燃会爆炸");
-        if (!h2Warned && AF.Modes && !AF.Modes.silent) { h2Warned = true; AF.Modes.event("H2_NOT_PURGED"); }
-        return false;
+      if (!free()) {
+        if (s.stage === 0) { say("先打开止水夹通入氢气，把瓶里的空气排尽"); return false; }
+        if (s.purge < 1) {
+          say("空气还没排尽，现在点燃会爆炸");
+          if (!h2Warned && AF.Modes && !AF.Modes.silent) { h2Warned = true; AF.Modes.event("H2_NOT_PURGED"); }
+          return false;
+        }
+        return true;
       }
+      // 探索模式：照做。瓶里没氢气就白烧；空气没排尽就爆炸
+      z._empty = s.stage === 0;
+      z._blast = s.stage === 1 && s.purge < 1;
       return true;
     },
     hold: function (z, dt, t) {
       if (!matchLit || z._done || t < 0.35) return;
       z._done = true;
+      if (z._empty) { say("瓶里还没有氢气，火柴白烧了"); return; }
+      if (z._blast) {
+        if (sim.h2Explode()) {
+          if (AF.Sound) { AF.Sound.thud(1); AF.Sound.contact("glass", 1); }
+          say("氢气和空气混合后被点燃：爆炸了，瓶里的气体要重新排尽");
+          if (AF.Modes) AF.Modes.event("H2_BLAST");
+        }
+        return;
+      }
       if (!tryGuard("h2")) return;
       if (sim.h2Ignite()) {
         if (AF.Sound) AF.Sound.contact("wood", 0.4);
@@ -22794,9 +23025,10 @@ window.AF = window.AF || {};
   });
 
   /* ---- 试剂瓶：拖到漏斗口 / 烧瓶口上方，按住不动就开始倒 */
-  function mPourHold(kind, t) {
-    var c = POUR[kind], R = REAGENT[kind];
+  function mPourHold(kind, t, cfg) {
+    var c = cfg || POUR[kind], R = REAGENT[kind];
     if (!mPour || mPour.kind !== kind) mPour = { kind: kind, fired: false, snd: false };
+    mPour.cfg = c;
     var ks = seg(t, 0.0, 0.6);
     R.rest.visible = ks > 0.001;
     R.stopper.visible = ks <= 0.001;
@@ -22814,7 +23046,10 @@ window.AF = window.AF || {};
       if (AF.Sound) AF.Sound.stopPour();
       mPour.snd = false;
     }
-    if (!mPour.fired && t >= 1.3) { mPour.fired = true; c.sim(); }
+    if (!mPour.fired && t >= 1.3) {
+      mPour.fired = true;
+      if (c.sim() && c.done) c.done();
+    }
   }
 
   function stopManualPour() {
@@ -22824,12 +23059,38 @@ window.AF = window.AF || {};
     R.stopper.visible = true;
     vfx.setStream(null);
     if (AF.Sound) AF.Sound.stopPour();
-    if (POUR[mPour.kind].lift) { liftK = 0; applyLift(); }
+    if (mPour.cfg.lift) { liftK = 0; applyLift(); }
     mPour = null;
   }
 
+  // 加错容器：仿真照做，后果自己出来（探索模式专用）
+  var POUR_WRONG = {
+    mno2: {                                   // 二氧化锰 → 分液漏斗
+      pose: { x: -36.0, y: 58.5, z: 0.0, rz: 1.85 },
+      from: new THREE.Vector3(-45.9, 53.0, 0),
+      to: new THREE.Vector3(-48.24, 51.7, 0),
+      lift: false, powder: true,
+      sim: function () { return sim.addMnO2ToSep(); },
+      done: function () {
+        say("二氧化锰倒进了分液漏斗");
+        if (AF.Modes) AF.Modes.event("MNO2_IN_SEP");
+      }
+    },
+    hcl: {                                    // 浓盐酸 → 烧瓶
+      pose: { x: -33.0, y: 40.5, z: 0.0, rz: 1.85 },
+      from: new THREE.Vector3(-44.0, 36.2, 0),
+      to: new THREE.Vector3(-47.5, 31.4, 0),
+      lift: true, powder: false,
+      sim: function () { return sim.pourHClToFlask(); },
+      done: function () {
+        say("浓盐酸直接倒进了烧瓶");
+        if (AF.Modes) AF.Modes.event("HCL_IN_FLASK");
+      }
+    }
+  };
+
   ["hcl", "mno2"].forEach(function (k) {
-    var c = POUR[k], R = REAGENT[k];
+    var c = POUR[k], R = REAGENT[k], w = POUR_WRONG[k];
     AF.Manual.add({
       id: k, kind: "carry", obj: R.bottle, mat: "glass", r: 3.0, carryZ: G.reagentZ,
       enabled: asmOK,
@@ -22841,13 +23102,25 @@ window.AF = window.AF || {};
         enter: function () {
           if (k === "mno2" && sim.mno2Added) { say("二氧化锰已经加过了"); return false; }
           if (k === "hcl" && sim.hclAdded) { say("浓盐酸已经加过了"); return false; }
-          if (k === "mno2" && liftK < 0.6) {
+          // 探索模式下不拦：倒入的动作本来就会把双孔塞提起来
+          if (k === "mno2" && liftK < 0.6 && !free()) {
             say("瓶口被塞子堵着：先按住双孔塞往上提");
             return false;
           }
           return tryGuard(c.guard);
         },
-        hold: function (z, dt, t) { mPourHold(k, t); },
+        hold: function (z, dt, t) { mPourHold(k, t, c); },
+        leave: function () { stopManualPour(); }
+      }, {
+        id: "wrong", at: w.to.clone(), r: 5.5,
+        pose: { pos: P(w.pose.x, w.pose.y, w.pose.z), rot: { x: 0, y: 0, z: w.pose.rz } },
+        enter: function () {
+          if (!free()) return false;           // 标准模式不提供这条错路
+          if (k === "mno2" && (sim.mno2Added || sim.mno2InSep > 1e-9)) { say("二氧化锰已经加过了"); return false; }
+          if (k === "hcl" && (sim.hclAdded || sim.hclInFlask)) { say("浓盐酸已经加过了"); return false; }
+          return true;
+        },
+        hold: function (z, dt, t) { mPourHold(k, t, w); },
         leave: function () { stopManualPour(); }
       }]
     });
@@ -22918,8 +23191,10 @@ window.AF = window.AF || {};
     AF.Manual.add({
       id: "spoon-" + k, kind: "progress", obj: row2[k].spoon, mat: "metal",
       axis: "down", pxRange: 110,
-      enabled: function () { var s = sim.r2[k]; return s.stage === 0 || s.stage === 2; },
-      why: function () { return "燃烧已经结束，燃烧匙不用再动"; },
+      enabled: function () { var s = sim.r2[k]; return s.stage === 0 || (s.stage === 2 && !s.inAir); },
+      why: function () {
+        return sim.r2[k].inAir ? "玻璃片还盖着，燃烧匙伸不进瓶里" : "燃烧已经结束，燃烧匙不用再动";
+      },
       get: function () { return sim.r2[k].drop; },
       set: function (v) { var s = sim.r2[k]; if (s.stage === 0 || s.stage === 2) s.drop = v; },
       commit: function (v) {

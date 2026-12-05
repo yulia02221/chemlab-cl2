@@ -335,6 +335,13 @@ window.AF = window.AF || {};
       this.sepMen.visible = false;
       lab.sep.add(this.sepMen);
 
+      // 误把二氧化锰倒进分液漏斗：粉末堆在漏斗底部（探索模式做错时的真实后果）
+      this.sepPowder = new THREE.Mesh(new THREE.BufferGeometry(), M.mno2);
+      this.sepPowder.renderOrder = 28.5;
+      this.sepPowder.visible = false;
+      lab.sep.add(this.sepPowder);
+      lab.refractHide.push(this.sepPowder);
+
       /* ---------------- 洗气瓶：饱和食盐水 / 浓硫酸 ---------------- */
       this.wash1Mat = AF.liquidGlass(new THREE.MeshPhysicalMaterial({
         color: AF.lin(0x06090b), metalness: 0, roughness: 0.04, transparent: true, opacity: 0.30,
@@ -401,6 +408,26 @@ window.AF = window.AF || {};
       [this.gasLeak.u, this.gasLeak.uf].forEach(function (u) {
         u.uRFix.value = 2.0;
         u.uAxis.value.set(leakW.x, leakW.z);
+        u.uRadial.value = 1;
+      });
+
+      // 漏斗里的二氧化锰与浓盐酸反应：氯气从漏斗口逸出（没有容器约束，按羽流衰减）
+      this.gasSep = AF.makeGasPair(lab.sep,
+        { pale: GAS.pale, deep: GAS.deep, sigma: 0.045, scale: 2.4 });
+      this.gasSep.back.geometry = this.gasSep.front.geometry =
+        new THREE.SphereGeometry(3.4, 20, 14);
+      var sepW = new THREE.Vector3();
+      lab.sep.updateWorldMatrix(true, false);
+      lab.sep.getWorldPosition(sepW);
+      this.sepMouthY = 51.7;                    // 分液漏斗口的世界 y（浓盐酸就是倒在这里）
+      this.gasSep.back.position.set(0, this.sepMouthY + 3.0 - sepW.y, 0);
+      this.gasSep.front.position.copy(this.gasSep.back.position);
+      this.gasSep.back.renderOrder = 33;
+      this.gasSep.front.renderOrder = 34;
+      this.gasSep.back.visible = this.gasSep.front.visible = false;
+      [this.gasSep.u, this.gasSep.uf].forEach(function (u) {
+        u.uRFix.value = 2.0;
+        u.uAxis.value.set(sepW.x, sepW.z);
         u.uRadial.value = 1;
       });
 
@@ -556,7 +583,7 @@ window.AF = window.AF || {};
       scene.add(this.stream);
 
       /* ---------------- 状态缓存 ---------------- */
-      this.last = { flaskH: -1, sepH: -1, collectTop: -1, propTop: -1, powder: -1 };
+      this.last = { flaskH: -1, sepH: -1, collectTop: -1, propTop: -1, powder: -1, sepPowder: -1 };
 
       return this;
     },
@@ -668,6 +695,24 @@ window.AF = window.AF || {};
         this.sepMen.visible = !!sg;
       }
 
+      /* ---- 误倒进分液漏斗的二氧化锰 */
+      var spk = sim.mno2InSep > 1e-6 ? 1 : 0;
+      if (spk !== L.sepPowder) {
+        L.sepPowder = spk;
+        this.sepPowder.visible = !!spk;
+        if (spk) this.buildSepPowder();
+      }
+
+      /* ---- 漏斗口逸出的氯气 */
+      var sepAmt = AF.clamp((sim.sepFlow || 0) / 1.2e-4, 0, 1);
+      this.gasSep.back.visible = this.gasSep.front.visible = sepAmt > 0.01;
+      var self = this;
+      [this.gasSep.u, this.gasSep.uf].forEach(function (u) {
+        u.uAmt.value = sepAmt;
+        u.uBase.value = self.sepMouthY - 0.4;
+        u.uTop.value = self.sepMouthY + 6.4;
+      });
+
       /* ---- 气体体积 */
       var gasY0 = 0.16 + fh;
       this.setGas(this.gasFlask, AF.FLASK_INNER, gasY0 + 0.05, 15.70,
@@ -694,7 +739,7 @@ window.AF = window.AF || {};
 
       var t = this.time;
       [this.gasFlask, this.gasWash1, this.gasWash2, this.gasCollect,
-       this.gasProp, this.gasLeak].forEach(function (p) {
+       this.gasProp, this.gasLeak, this.gasSep].forEach(function (p) {
         p.u.uTime.value = t; p.uf.uTime.value = t;
       });
 
@@ -852,6 +897,21 @@ window.AF = window.AF || {};
       this.grain.instanceMatrix.needsUpdate = true;
     },
 
+    buildSepPowder: function () {
+      var y0 = AF.SEP_BODY_Y0, yp = y0 + 0.62;
+      var pts = [[0.0005, y0]];
+      for (var i = 0; i <= 8; i++) {
+        var y = y0 + (yp - y0) * (i / 8);
+        pts.push([AF.sepInnerR(y), y]);
+      }
+      var rTop = AF.sepInnerR(yp);
+      pts.push([rTop * 0.70, yp + 0.08]);
+      pts.push([rTop * 0.36, yp + 0.14]);
+      pts.push([0.0005, yp + 0.16]);
+      this.sepPowder.geometry.dispose();
+      this.sepPowder.geometry = AF.lathe(pts, 40);
+    },
+
     /* -------------------------------------------------- 倒药液流 */
     setStream: function (a, b) {
       if (!a) { this.stream.visible = false; return; }
@@ -867,7 +927,9 @@ window.AF = window.AF || {};
     reset: function () {
       this.last.flaskH = -1; this.last.sepH = -1;
       this.last.collectTop = -1; this.last.propTop = -1;
-      this.last.powder = -1;
+      this.last.powder = -1; this.last.sepPowder = -1;
+      this.sepPowder.visible = false;
+      this.gasSep.back.visible = this.gasSep.front.visible = false;
       this.bFlask.clear(); this.bWash1.clear(); this.bWash2.clear(); this.bTail.clear();
       (this.tubeGas || []).forEach(function (g) { g.amt = 0; g.mesh.visible = false; });
       this.stream.visible = false;
