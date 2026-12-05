@@ -29,9 +29,34 @@ window.AF = window.AF || {};
 
   function Sim() { this.reset(); }
 
+  /* ------------------------------------------------------------ 可调参数 */
+  // 面板上的每一项都真的参与计算：改错了会有看得见的后果，而不是只改一个数字。
+  Sim.DEFAULTS = {
+    cHCl: 12.0,        // mol/L，盐酸浓度。低于 8 mol/L 时 MnO₂ 不反应（稀盐酸）
+    nMnO2: 0.15,       // mol，二氧化锰用量（13 g）
+    drip: 1.0,         // 滴加速率倍数
+    heat: 1.0,         // 酒精灯火力倍数。低于 0.35 时烧不到反应温度
+    cNaOH: 2.0,        // mol/L，尾气吸收液浓度
+    vNaOH: 0.200,      // L，尾气吸收液体积
+    tail: "funnel"     // funnel 倒扣漏斗 | tube 导管插入液面下 | none 不吸收
+  };
+
+  /* ------------------------------------------------------------ 后排工位时序（秒） */
+  var T_PLATE = 1.0, T_IGN = 0.7, T_LOWER = 1.5, T_BURN = 6.5, T_WATER = 2.6, T_BACK = 1.4;
+  var T_PURGE = 3.0, T_H2BURN = 7.0;
+  var T_AG_MOVE = 1.8, T_AG_DROP = 1.6, T_AG_REACT = 2.6, T_AG_BACK = 1.3;
+
+  function mkBurn() {
+    return { stage: 0, t: 0, plate: 0, lit: false, flame: 0, drop: 0,
+             burn: 0, smoke: 0, cl2: 1, water: 0, sol: 0, back: 0, done: false };
+  }
+
   Sim.prototype.reset = function () {
     this.t = 0;
     this.assembled = true;
+    this.P = {};
+    var d = Sim.DEFAULTS, k;
+    for (k in d) this.P[k] = d[k];
 
     /* 试剂 */
     this.nMnO2 = 0;          // mol
@@ -44,6 +69,10 @@ window.AF = window.AF || {};
     this.lampOn = false;
     this.T = 20;             // ℃
     this.reacted = false;
+    this.diluteAcid = false; // 稀盐酸：MnO₂ 不反应
+    this.weakHeat = false;   // 火力不足：烧不到反应温度
+    this.suckback = 0;       // 尾气导管倒吸 0..1
+    this.noTail = false;     // 没有尾气吸收装置
 
     /* 气路（各站气相里的 Cl₂，mol） */
     this.rate = 0;           // 产气速率 mol/s
@@ -61,7 +90,7 @@ window.AF = window.AF || {};
     this.hclOut = 0;
     this.leakLoss = 0;
     this.nAbsorbed = 0;
-    this.naohLeft = NAOH0;
+    this.naohLeft = this.P.cNaOH * this.P.vNaOH;
     this.escape = 0;
 
     /* 检漏 */
@@ -91,12 +120,28 @@ window.AF = window.AF || {};
     this.shutOrderOk = true;
     this.phase = "idle";
     this.done = false;
+
+    /* 后排性质验证区 */
+    this.r2 = {
+      na: mkBurn(), cu: mkBurn(), fe: mkBurn(),
+      h2: { stage: 0, t: 0, purge: 0, lit: false, flame: 0, burn: 0, cl2: 1, fog: 0, done: false },
+      ag: { stage: 0, t: 0, move: 0, squeeze: 0, drops: 0, precip: 0, done: false }
+    };
+  };
+
+  /* ------------------------------------------------------------ 参数 */
+  Sim.prototype.setParam = function (k, v) {
+    if (!(k in this.P)) return false;
+    this.P[k] = v;
+    if (k === "cNaOH" || k === "vNaOH") this.naohLeft = this.P.cNaOH * this.P.vNaOH;
+    if (k === "tail") this.noTail = v === "none";
+    return true;
   };
 
   /* ------------------------------------------------------------ 动作入口 */
   Sim.prototype.addMnO2 = function () {
     if (this.mno2Added) return false;
-    this.nMnO2 = N_MNO2;
+    this.nMnO2 = this.P.nMnO2;
     this.mno2Added = true;
     return true;
   };
@@ -105,6 +150,41 @@ window.AF = window.AF || {};
     if (this.hclAdded) return false;
     this.vSep = VHCL0;
     this.hclAdded = true;
+    return true;
+  };
+
+  /* ---- 后排：金属在氯气中燃烧。kind = na | cu | fe */
+  Sim.prototype.burn = function (kind) {
+    var s = this.r2[kind];
+    if (!s || s.stage !== 0) return false;
+    s.stage = 1;
+    s.t = 0;
+    return true;
+  };
+
+  /* ---- 后排：先通入氢气排尽空气，再点燃。顺序不能颠倒，否则会爆炸 */
+  Sim.prototype.h2Purge = function () {
+    var s = this.r2.h2;
+    if (s.stage !== 0) return false;
+    s.stage = 1;
+    s.t = 0;
+    return true;
+  };
+
+  Sim.prototype.h2Ignite = function () {
+    var s = this.r2.h2;
+    if (s.stage !== 1 || s.purge < 1) return false;
+    s.stage = 2;
+    s.t = 0;
+    return true;
+  };
+
+  /* ---- 后排：氯离子检验 */
+  Sim.prototype.agTest = function () {
+    var s = this.r2.ag;
+    if (s.stage !== 0) return false;
+    s.stage = 1;
+    s.t = 0;
     return true;
   };
 
@@ -146,23 +226,26 @@ window.AF = window.AF || {};
     dt = Math.min(dt, 0.05);
     this.t += dt;
 
-    /* ---- 温度 */
-    var tTarget = this.lampOn ? 92 : 20;
+    /* ---- 温度：火力倍数直接决定能烧到多少度 */
+    var tTarget = this.lampOn ? 20 + 72 * this.P.heat : 20;
     var tau = this.lampOn ? (this.leakMode ? 5 : 20) : 34;
     this.T += (tTarget - this.T) * (1 - Math.exp(-dt / tau));
     var fT = AF.smooth(32, 88, this.T);
+    this.weakHeat = this.lampOn && this.P.heat < 0.35;
 
     /* ---- 分液漏斗滴加 */
     if (this.cockOpen && this.vSep > 1e-7) {
-      var drip = Math.min(this.vSep, (0.0012 + 0.0008 * fT) * dt);
+      var drip = Math.min(this.vSep, (0.0012 + 0.0008 * fT) * this.P.drip * dt);
       this.vSep -= drip;
       this.vFlask += drip;
-      this.nHcl += drip * CHCL;
+      this.nHcl += drip * this.P.cHCl;
     }
 
-    /* ---- 反应：MnO₂ + 4HCl(浓) —Δ→ MnCl₂ + Cl₂↑ + 2H₂O */
+    /* ---- 反应：MnO₂ + 4HCl(浓) —Δ→ MnCl₂ + Cl₂↑ + 2H₂O
+     * 稀盐酸不反应：MnO₂ 只氧化浓盐酸里的 Cl⁻，所以浓度低于 8 mol/L 时速率归零。 */
+    this.diluteAcid = this.P.cHCl < 8;
     var cH = this.vFlask > 1e-5 ? this.nHcl / this.vFlask : 0;
-    var r = this.assembled ? K0 * this.nMnO2 * cH * fT : 0;
+    var r = this.assembled && !this.diluteAcid ? K0 * this.nMnO2 * cH * fT : 0;
     if (r > 0) {
       var maxR = Math.min(this.nHcl / 4, this.nMnO2) / dt;
       if (r > maxR) r = maxR;
@@ -207,12 +290,21 @@ window.AF = window.AF || {};
     this.propFill = AF.clamp(this.gProp / capP, 0, 1);
 
     // 尾气：Cl₂ + 2NaOH → NaCl + NaClO + H₂O
-    var absorb = Math.min(passP, this.naohLeft / 2);
+    this.noTail = this.P.tail === "none";
+    var absorb = this.noTail ? 0 : Math.min(passP, this.naohLeft / 2);
     this.naohLeft -= absorb * 2;
     this.nAbsorbed += absorb;
     this.escape += passP - absorb;
     // 尾气流量（mol/s），与 dt 无关，供气泡强度用
     this.tailFlow = AF.damp(this.tailFlow || 0, dt > 0 ? passP / dt : 0, 6, dt);
+
+    // 倒吸：导管直接插进液面下时，一旦停止通气、装置冷却，液面就会沿导管往回流。
+    // 倒扣漏斗的口沿贴着液面，压强一降空气就从漏斗边缘补进来，所以不会倒吸。
+    if (this.P.tail === "tube" && this.flow < 1e-6 && this.T < 60) {
+      this.suckback = Math.min(1, this.suckback + dt * 0.45);
+    } else if (this.flow > 1e-6) {
+      this.suckback = Math.max(0, this.suckback - dt * 1.5);
+    }
 
     /* ---- 检漏：瓶里只有空气时微热，气体膨胀，尾气漏斗边缘冒泡；熄灯后导管里升起液柱 */
     var noReagent = this.nMnO2 <= 0 && this.vFlask <= 1e-6;
@@ -264,9 +356,120 @@ window.AF = window.AF || {};
     } else {
       this.phase = "idle";
     }
+
+    this.tickRow2(dt);
+  };
+
+  /* ------------------------------------------------------------ 后排时序 */
+  function tickBurn(s, kind, dt) {
+    if (s.stage === 0 || s.stage === 6) return;
+    s.t += dt;
+    if (s.stage === 1) {                       // 取下玻璃片
+      s.plate = Math.min(1, s.t / T_PLATE);
+      if (s.t >= T_PLATE) { s.stage = 2; s.t = 0; }
+    } else if (s.stage === 2) {                // 在瓶口上方点燃
+      s.lit = true;
+      s.flame = Math.min(1, s.t / T_IGN);
+      if (s.t >= T_IGN) { s.stage = 3; s.t = 0; }
+    } else if (s.stage === 3) {                // 伸入瓶中
+      s.drop = AF.smooth(0, 1, s.t / T_LOWER);
+      if (s.t >= T_LOWER) { s.stage = 4; s.t = 0; }
+    } else if (s.stage === 4) {                // 燃烧
+      var k = Math.min(1, s.t / T_BURN);
+      s.burn = k;
+      s.smoke = AF.smooth(0, 0.35, k) * (1 - 0.30 * AF.smooth(0.85, 1, k));
+      s.cl2 = 1 - AF.smooth(0.05, 0.75, k);
+      s.flame = 1 - AF.smooth(0.90, 1, k);
+      if (s.t >= T_BURN) {
+        s.flame = 0;
+        s.stage = kind === "na" ? 6 : 5;
+        s.t = 0;
+        if (s.stage === 6) s.done = true;
+      }
+    } else if (s.stage === 5) {                // 加少量水，固体产物溶解；滴管再原路放回
+      s.water = AF.smooth(0, 1, s.t / T_WATER);
+      s.sol = AF.smooth(0.15, 1, s.t / T_WATER);
+      s.smoke = 0.70 * (1 - AF.smooth(0, 0.7, s.t / T_WATER));
+      if (s.t >= T_WATER) {
+        s.back = Math.min(1, (s.t - T_WATER) / T_BACK);
+        if (s.back >= 1) { s.back = 1; s.stage = 6; s.t = 0; s.done = true; }
+      }
+    }
+  }
+
+  Sim.prototype.tickRow2 = function (dt) {
+    var r2 = this.r2, s;
+    tickBurn(r2.na, "na", dt);
+    tickBurn(r2.cu, "cu", dt);
+    tickBurn(r2.fe, "fe", dt);
+
+    /* 氢气在氯气中燃烧：先通氢排空气，再点燃 */
+    s = r2.h2;
+    if (s.stage === 1) {
+      // 排尽空气后停在这里等学生点火：不能自动进入点燃阶段
+      s.t += dt;
+      s.purge = Math.min(1, s.t / T_PURGE);
+    } else if (s.stage === 2) {
+      s.t += dt;
+      s.lit = true;
+      s.flame = Math.min(1, s.t / 0.5);
+      if (s.t >= 0.5) { s.stage = 3; s.t = 0; }
+    } else if (s.stage === 3) {
+      s.t += dt;
+      var k = Math.min(1, s.t / T_H2BURN);
+      s.burn = k;
+      s.cl2 = 1 - AF.smooth(0.10, 0.80, k);
+      s.fog = AF.smooth(0, 0.30, k);
+      s.flame = 1 - AF.smooth(0.92, 1, k);
+      if (s.t >= T_H2BURN) { s.flame = 0; s.stage = 4; s.t = 0; s.done = true; }
+    } else if (s.stage === 4) {
+      s.t += dt;
+      s.fog = Math.max(0.45, s.fog - dt * 0.05);   // 瓶口的盐酸白雾慢慢散
+    }
+
+    /* 氯离子检验：滴管移到 NaCl 试管上方，滴入 AgNO₃ */
+    s = r2.ag;
+    if (s.stage === 1) {
+      s.t += dt;
+      s.move = AF.smooth(0, 1, s.t / T_AG_MOVE);
+      if (s.t >= T_AG_MOVE) { s.stage = 2; s.t = 0; }
+    } else if (s.stage === 2) {
+      s.t += dt;
+      s.squeeze = Math.sin(Math.PI * Math.min(1, s.t / T_AG_DROP));
+      s.drops = Math.min(3, Math.floor(s.t / T_AG_DROP * 3 + 0.001) + 1);
+      if (s.t >= T_AG_DROP) { s.stage = 3; s.t = 0; s.squeeze = 0; }
+    } else if (s.stage === 3) {
+      s.t += dt;
+      s.precip = AF.smooth(0, 1, s.t / T_AG_REACT);
+      if (s.t >= T_AG_REACT) { s.stage = 4; s.t = 0; }
+    } else if (s.stage === 4) {
+      s.t += dt;
+      s.move = 1 - AF.smooth(0, 1, s.t / T_AG_BACK);
+      if (s.t >= T_AG_BACK) { s.move = 0; s.stage = 5; s.done = true; }
+    }
+  };
+
+  /* 后排正在进行的动作（给界面用） */
+  Sim.prototype.row2Busy = function () {
+    var r2 = this.r2;
+    return r2.na.stage > 0 && r2.na.stage < 6 ||
+           r2.cu.stage > 0 && r2.cu.stage < 6 ||
+           r2.fe.stage > 0 && r2.fe.stage < 6 ||
+           (r2.h2.stage > 0 && r2.h2.stage < 4 && !(r2.h2.stage === 1 && r2.h2.purge >= 1)) ||
+           (r2.ag.stage > 0 && r2.ag.stage < 5);
   };
 
   Sim.prototype.caption = function () {
+    if (this.diluteAcid && this.hclAdded) {
+      return "稀盐酸不能被 MnO₂ 氧化：把盐酸浓度调回 8 mol/L 以上。";
+    }
+    if (this.weakHeat) return "火力不足，烧不到反应温度：调高酒精灯火力。";
+    if (this.noTail && this.reacted) {
+      return "没有尾气吸收装置，氯气正在直接排入空气！";
+    }
+    if (this.suckback > 0.15) {
+      return "停止通气后装置冷却，吸收液沿导管倒吸！改用倒扣漏斗。";
+    }
     if (this.phase === "done") return "实验结束：酒精灯已熄灭，分液漏斗活塞已关闭。";
     if (this.phase === "tail") return "尾气吸收液已耗尽，氯气正在逸出！";
     if (this.phase === "react") {

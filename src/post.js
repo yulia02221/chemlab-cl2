@@ -358,5 +358,9 @@ window.AF = window.AF || {};
     return n;
   };
 
+  P.debugTargets = function () {
+    return rtScene ? { scene: rtScene } : {};
+  };
+
   AF.Post = P;
 })(window.AF);

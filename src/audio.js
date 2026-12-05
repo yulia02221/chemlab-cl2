@@ -227,7 +227,7 @@ window.AF = window.AF || {};
     return out;
   }
 
-  var sayToken = 0, sayTimer = null;
+  var sayToken = 0, sayTimer = null, sayGuard = null;
 
   S.say = function (text, onDone) {
     if (!speech || !S.on || !text) { if (onDone) onDone(); return; }
@@ -255,16 +255,19 @@ window.AF = window.AF || {};
       u.volume = 1.0;
       if (!voice) voice = pickVoice();
       if (voice) u.voice = voice;
-      u.onend = function () {
+      var advanced = false;
+      function advance(delay) {
+        if (advanced || token !== sayToken) return;
+        advanced = true;
+        if (sayGuard) { clearTimeout(sayGuard); sayGuard = null; }
         i++;
-        if (token !== sayToken) return;
-        sayTimer = setTimeout(next, 150);
-      };
-      u.onerror = function () {
-        i++;
-        if (token !== sayToken) return;
-        sayTimer = setTimeout(next, 60);
-      };
+        sayTimer = setTimeout(next, delay);
+      }
+      u.onend = function () { advance(150); };
+      u.onerror = function () { advance(60); };
+      // 兜底：没有声卡的环境、或某些浏览器丢掉 onend 时，
+      // 没有它演示会卡在每一镜的硬上限上。
+      sayGuard = setTimeout(function () { advance(60); }, 2600 + seg.length * 240);
       try { speech.speak(u); } catch (e) { done(); }
     }
 
@@ -278,6 +281,7 @@ window.AF = window.AF || {};
     if (!speech) return;
     sayToken++;
     if (sayTimer) { clearTimeout(sayTimer); sayTimer = null; }
+    if (sayGuard) { clearTimeout(sayGuard); sayGuard = null; }
     try { speech.cancel(); } catch (e) {}
   };
 

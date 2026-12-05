@@ -444,7 +444,10 @@ window.AF = window.AF || {};
       uScale: { value: scale === undefined ? 1 : scale },
       uPale: { value: AF.lin(hexPale) },
       uDeep: { value: AF.lin(hexDeep) },
-      uRFix: { value: 0 }
+      uRFix: { value: 0 },
+      uWisp: { value: 0 },
+      uRadial: { value: 0 },
+      uAxis: { value: new THREE.Vector2() }
     };
     mat.userData.gasU = u;
     mat.onBeforeCompile = function (shader) {
@@ -461,7 +464,8 @@ window.AF = window.AF || {};
 
       shader.fragmentShader = [
         "uniform float uBase; uniform float uTop; uniform float uTime; uniform float uAmt;",
-        "uniform float uSigma; uniform float uScale; uniform float uRFix;",
+        "uniform float uSigma; uniform float uScale; uniform float uRFix; uniform float uWisp; uniform float uRadial;",
+        "uniform vec2 uAxis;",
         "uniform vec3 uPale; uniform vec3 uDeep;",
         "varying vec3 vGW; varying vec3 vGN; varying float vGR;",
         "float hash31(vec3 p){ p = fract(p * 0.3183099 + vec3(0.11,0.17,0.13)); p *= 17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }",
@@ -488,9 +492,23 @@ window.AF = window.AF || {};
           // 氯气密度是空气的 2.4 倍，底部天然更浓
           "  float _grav = mix(1.28, 0.78, _h);",
           "  float _rho = uAmt * _front * _bot * _grav * (0.60 + 0.80 * _n);",
+          // 白雾是絮状的：噪声只调制"有没有"，不调制"有多浓"，否则会糊成一个球
+          "  _rho *= mix(1.0, smoothstep(0.34, 0.78, _n) * 1.55, uWisp);",
+          // 相机位置要从 viewMatrix 反推：three 只给 Shader/Phong/Toon/Standard 材质上传 cameraPosition，
+          // MeshBasicMaterial 里它恒为 0
+          "  vec3 _vt = viewMatrix[3].xyz;",
+          "  vec3 _cam = -vec3(dot(viewMatrix[0].xyz, _vt), dot(viewMatrix[1].xyz, _vt), dot(viewMatrix[2].xyz, _vt));",
+          "  vec3 _rd = normalize(vGW - _cam);",
+          // 瓶口的白雾没有容器约束：按视线到羽流轴线的最近距离衰减，形体由密度决定而不是由网格决定
+          "  vec2 _ro2 = _cam.xz - uAxis;",
+          "  float _tt = -dot(_ro2, _rd.xz) / max(1e-4, dot(_rd.xz, _rd.xz));",
+          "  float _pr = uRFix * mix(1.0, 0.30, _h);",
+          "  float _qr = length(_ro2 + _rd.xz * _tt) / max(0.01, _pr);",
+          "  float _pl = exp(-2.6 * _qr * _qr) * smoothstep(0.0, 0.20, _h);",
+          "  _rho *= mix(1.0, _pl, uRadial);",
           // 视线穿过回转体的光程（每遍只算一半，正背面合起来才是全光程）
-          "  float _ndv = abs(dot(normalize(vGN), normalize(cameraPosition - vGW)));",
-          "  float _R = uRFix > 0.0 ? uRFix : vGR;",
+          "  float _ndv = abs(dot(normalize(vGN), -_rd));",
+          "  float _R = uRadial > 0.5 ? _pr : (uRFix > 0.0 ? uRFix : vGR);",
           "  float _L = _R * _ndv;",
           "  float _tau = uSigma * _L * _rho;",
           "  float _a = 1.0 - exp(-_tau);",
@@ -703,9 +721,9 @@ window.AF = window.AF || {};
       color: AF.lin(0x24272a), metalness: 0, roughness: 0.92, envMapIntensity: 0.08
     });
 
-    // 柜体：白色（ref 21）
+    // 柜体：深灰烤漆钢板（ref 21 的白色柜体在深色界面里会抢走全部注意力）
     M.cabinet = new THREE.MeshStandardMaterial({
-      color: AF.lin(0xd6d8d9), metalness: 0.0, roughness: 0.62, envMapIntensity: 0.25
+      color: AF.lin(0x4b5259), metalness: 0.0, roughness: 0.66, envMapIntensity: 0.16
     });
 
     M.labelPaper = new THREE.MeshStandardMaterial({
@@ -840,6 +858,56 @@ window.AF = window.AF || {};
       transparent: true, opacity: 0.085, envMapIntensity: 1.7, clearcoat: 0.3,
       clearcoatRoughness: 0.04, ior: 1.52, side: THREE.DoubleSide, depthWrite: false
     }), 0.75, "0.64,0.87,0.91", 0.34, 0.6);
+
+    /* ---- 性质验证区（后排）新增 ---- */
+
+    // 阶梯台：和台面同色的环氧树脂，但略亮一点，让前后两排分得开
+    M.riser = new THREE.MeshStandardMaterial({
+      color: AF.lin(0x2f3337), metalness: 0, roughness: 0.86, envMapIntensity: 0.10
+    });
+
+    // 金属单质
+    M.sodium = new THREE.MeshStandardMaterial({
+      color: AF.lin(0xd4d8dc), metalness: 0.86, roughness: 0.40, envMapIntensity: 0.95
+    });
+    M.copper = new THREE.MeshStandardMaterial({
+      color: AF.lin(0xc27642), metalness: 1, roughness: 0.30, envMapIntensity: 1.0
+    });
+    M.ironWire = new THREE.MeshStandardMaterial({
+      color: AF.lin(0x70757a), metalness: 1, roughness: 0.38, envMapIntensity: 0.95
+    });
+    M.zinc = new THREE.MeshStandardMaterial({
+      color: AF.lin(0x98a1a9), metalness: 0.95, roughness: 0.46, envMapIntensity: 0.9
+    });
+
+    // 燃烧匙：铜质小匙 + 铁丝柄
+    M.spoon = new THREE.MeshStandardMaterial({
+      color: AF.lin(0xb07a3e), metalness: 1, roughness: 0.34, envMapIntensity: 1.0
+    });
+
+    // 细沙（钠燃烧时铺在瓶底，防止瓶底炸裂）
+    M.sand = new THREE.MeshStandardMaterial({
+      color: AF.lin(0xa8935f), metalness: 0, roughness: 0.97, envMapIntensity: 0.07
+    });
+
+    // 白色固体（NaCl）与白色沉淀（AgCl）
+    M.nacl = new THREE.MeshStandardMaterial({
+      color: AF.lin(0xf1f0ec), metalness: 0, roughness: 0.84, envMapIntensity: 0.18
+    });
+    M.agcl = new THREE.MeshStandardMaterial({
+      color: AF.lin(0xf7f7f5), metalness: 0, roughness: 0.92, envMapIntensity: 0.12,
+      transparent: true, opacity: 1
+    });
+
+    // 胶头滴管的胶帽
+    M.bulb = new THREE.MeshStandardMaterial({
+      color: AF.lin(0xb23a2e), metalness: 0, roughness: 0.62, envMapIntensity: 0.35
+    });
+
+    // 试管架（木质）
+    M.wood = new THREE.MeshStandardMaterial({
+      color: AF.lin(0x7d5c38), metalness: 0, roughness: 0.76, envMapIntensity: 0.16
+    });
 
     return M;
   };
@@ -1023,7 +1091,9 @@ window.AF = window.AF || {};
       prof.push([Math.max(rr, 0.001), t * h]);
     }
     var g = AF.lathe(prof, 30);
-    var pos = g.attributes.position, col = [], ramp = flameRamp();
+    var pos = g.attributes.position, col = [];
+    // opts.ramp：自定义色带（十六进制数组，从焰心到外焰）。钠是黄色、氢气在氯气里是苍白色
+    var ramp = opts.ramp ? opts.ramp.map(function (h) { return AF.lin(h); }) : flameRamp();
     var lo = opts.lo === undefined ? 0.10 : opts.lo;
     var hi = opts.hi === undefined ? 1.0 : opts.hi;
     for (i = 0; i < pos.count; i++) {

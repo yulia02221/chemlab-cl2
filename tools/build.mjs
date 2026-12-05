@@ -23,6 +23,6 @@ for (const f of files) {
   html = html.replace(`<script src="${f}"></script>`, `<script>\n${read(f)}\n</script>`);
 }
 
-const out = join(HERE, "..", process.argv[2] || "实验.html");   // 用法: node tools/build.mjs "名字.html"
+const out = join(HERE, process.argv[2] || "实验.html");   // 用法: node tools/build.mjs "名字.html"
 writeFileSync(out, html);
 console.log("built", out, (html.length / 1024).toFixed(0) + " KB");

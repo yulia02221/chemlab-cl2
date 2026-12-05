@@ -494,6 +494,7 @@ window.AF = window.AF || {};
     [3.40, 10.25], [3.06, 10.72], [2.86, 11.05], [2.86, 12.60]
   ]);
   AF.COL_INNER = COL_INNER;
+  AF.COL_OUTER = COL_OUTER;
   AF.colInnerR = function (y) { return AF.innerR(COL_INNER, y); };
   AF.COL_STOP_Y = 11.10;
   AF.COL_STOP_H = 2.25;
@@ -645,11 +646,13 @@ window.AF = window.AF || {};
       bevelSegments: 3, curveSegments: seg || 8
     });
     g.rotateX(-Math.PI / 2);
-    g.translate(0, d / 2, 0);
+    // 挤出后 y 占 0 → d（外加两侧各 0.09 的倒角）。不要再平移，否则整块会悬空 d/2。
     g.computeVertexNormals();
     return g;
   }
   AF.roundedBoxGeo = roundedBoxGeo;
+  // 倒角让盒子的实际外形比 w/h/d 各多 0.09
+  AF.BEVEL = 0.09;
 
   function arcPts(cx, cy, cz, R, a0, a1, n) {
     var p = [];
@@ -692,12 +695,13 @@ window.AF = window.AF || {};
     };
 
     // 底座：黑色喷漆钢板，实拍 21×14×2（ref 13）。这里占 y 0 → H.baseTop
-    var base = new THREE.Mesh(roundedBoxGeo(G.baseW, G.baseD, H.baseTop - 0.14, 1.7), M.iron);
+    var base = new THREE.Mesh(roundedBoxGeo(G.baseW, G.baseD, H.baseTop - 0.16 - AF.BEVEL, 1.7), M.iron);
     base.position.set(G.baseCX, 0, 0);
     base.castShadow = true;
     base.receiveShadow = true;
+    base.userData.auditPart = "base";
     g.add(base);
-    var base2 = new THREE.Mesh(roundedBoxGeo(G.baseW - 1.5, G.baseD - 1.5, 0.16, 1.4), M.ironEdge);
+    var base2 = new THREE.Mesh(roundedBoxGeo(G.baseW - 1.5, G.baseD - 1.5, 0.16 - AF.BEVEL, 1.4), M.ironEdge);
     base2.position.set(G.baseCX, H.baseTop - 0.16, 0);
     g.add(base2);
 
@@ -705,15 +709,16 @@ window.AF = window.AF || {};
     var rod = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.65, rodH, 24), M.chrome);
     rod.position.set(G.rodX, H.rodBot + rodH / 2, 0);
     rod.castShadow = true;
+    rod.userData.auditPart = "rod";
     g.add(rod);
     var collar = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.05, 1.5, 24), M.chrome);
     collar.position.set(G.rodX, H.baseTop + 0.75, 0);
     collar.castShadow = true;
     g.add(collar);
 
-    // 十字夹（夹铁圈）
+    // 十字夹（夹铁圈）：以铁圈高度为中心
     var block = new THREE.Mesh(roundedBoxGeo(2.5, 2.5, 2.6, 0.3), M.iron);
-    block.position.set(G.rodX + 0.35, H.ringY, 0);
+    block.position.set(G.rodX + 0.35, H.ringY - 1.3, 0);
     block.castShadow = true;
     g.add(block);
     screws(H.ringY, 1.30);
@@ -737,7 +742,7 @@ window.AF = window.AF || {};
     /* ---- 铁夹：夹住瓶颈（refs 01/02/03 都是这样固定的） ---- */
     var jawR = FL.NR + 0.30;
     var cblock = new THREE.Mesh(roundedBoxGeo(2.4, 2.4, 2.5, 0.3), M.iron);
-    cblock.position.set(G.rodX + 0.35, H.clampY, 0);
+    cblock.position.set(G.rodX + 0.35, H.clampY - 1.25, 0);
     cblock.castShadow = true;
     g.add(cblock);
     screws(H.clampY, 1.25);
@@ -971,7 +976,10 @@ window.AF = window.AF || {};
       seam.position.set(x, -34, 30.2);
       root.add(seam);
     });
-    var handle1 = new THREE.Mesh(new THREE.BoxGeometry(9, 0.7, 0.7), M.steel);
+    var handleMat = new THREE.MeshStandardMaterial({
+      color: AF.lin(0x555b61), metalness: 0.85, roughness: 0.46, envMapIntensity: 0.30
+    });
+    var handle1 = new THREE.Mesh(new THREE.BoxGeometry(9, 0.7, 0.7), handleMat);
     handle1.position.set(-13, -17, 31.2);
     root.add(handle1);
     var handle2 = handle1.clone(); handle2.position.x = 13; root.add(handle2);
@@ -1249,6 +1257,9 @@ window.AF = window.AF || {};
     cs.position.set(G.collectX, 0.011, -4.7);
     root.add(cs);
 
+    /* ---------------------------------------------------------- 后排：性质验证区 */
+    var row2 = AF.buildRow2 ? AF.buildRow2(root, M) : null;
+
     /* ---------------------------------------------------------- 折射背景要隐藏的玻璃 */
     var refractHide = [];
     root.traverse(function (o) {
@@ -1267,6 +1278,7 @@ window.AF = window.AF || {};
       beaker: beaker, funnel: funnel, dish: dish, card: card,
       hcl: hcl, mno2: mno2, strips: strips, hoses: hoses,
       gasPaths: gasPaths,
+      row2: row2,
       refractHide: refractHide
     };
   };

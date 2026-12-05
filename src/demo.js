@@ -30,7 +30,15 @@ window.AF = window.AF || {};
     prop:    { c: [28.5, 9, 0], r: 21, pol: 1.30 },
     strips:  { c: [28.5, 6.6, 0], r: 11, pol: 1.32 },   // 四条试纸 / 布条特写
     tail:    { c: [47.5, 8, 0], r: 18, pol: 1.30 },
-    column:  { c: [47.5, 8.8, 0], r: 14, pol: 1.30 }   // 漏斗颈里的液柱
+    column:  { c: [47.5, 8.8, 0], r: 14, pol: 1.30 },   // 漏斗颈里的液柱
+    // 后排：金属燃烧 / 氢气 / 氯离子检验（阶梯台上，z = -22）
+    na:      { c: [-42.5, 19, -22], r: 14, pol: 1.24, az: 0.5 }, // 斜着看：正前方被铁架台和烧瓶挡住
+    cu:      { c: [-25.5, 19, -22], r: 14, pol: 1.24 },
+    fe:      { c: [-8.5, 19, -22], r: 14, pol: 1.24 },
+    h2:      { c: [8.5, 20, -22], r: 15, pol: 1.24 },
+    src:     { c: [25.5, 17, -22], r: 13, pol: 1.24 },
+    ag:      { c: [42.5, 17, -22], r: 13, pol: 1.24 },
+    row2:    { c: [0, 20, -22], r: 62, pol: 1.20 }
   };
 
   var OVER = cam(8, 23, 140, 0, 1.30);
@@ -68,7 +76,13 @@ window.AF = window.AF || {};
       say: "性质验证瓶里悬着干燥和湿润的布条，还有湿润的淀粉碘化钾试纸和蓝色石蕊试纸。" },
 
     { cam: OVER, frame: "tail",
-      say: "最后是尾气吸收。烧杯里是氢氧化钠溶液，倒扣漏斗把氯气导进去。" }
+      say: "最后是尾气吸收。烧杯里是氢氧化钠溶液，倒扣漏斗把氯气导进去。" },
+
+    { cam: OVER, frame: "row2",
+      say: "后排是性质验证区。三个瓶子里是预先收集满的氯气，分别用来做钠、铜、铁丝的燃烧。" },
+
+    { cam: OVER, frame: "src",
+      say: "这一侧是氢气发生装置，旁边是检验氯离子用的试管。" }
   ];
 
   // 从零搭建时：装到哪件就介绍哪件
@@ -175,6 +189,36 @@ window.AF = window.AF || {};
       say: "多余的氯气被氢氧化钠溶液吸收，不会排到空气里。",
       until: function () { return sim().bubTail > 0.25; } },
 
+    { cam: OVER, frame: "na",
+      say: "接着做金属燃烧。钠在氯气中剧烈燃烧，发出黄色火焰，产生大量白烟。",
+      act: { k: "na", at: 2.6 },
+      until: function () { return sim().r2.na.done; } },
+
+    { cam: OVER, frame: "cu",
+      say: "铜丝在氯气中燃烧，产生棕黄色的烟；加少量水后，溶液呈蓝绿色。",
+      act: { k: "cu", at: 2.6 },
+      until: function () { return sim().r2.cu.done; } },
+
+    { cam: OVER, frame: "fe",
+      say: "铁丝在氯气中燃烧，产生棕褐色的烟。氯气把铁氧化到最高价，产物是氯化铁。",
+      act: { k: "fe", at: 2.6 },
+      until: function () { return sim().r2.fe.done; } },
+
+    { cam: OVER, frame: "h2",
+      say: "再看氢气。先通入氢气把瓶里的空气排尽——空气没排尽就点燃会爆炸。",
+      act: { k: "h2", at: 2.6 },
+      until: function () { return sim().r2.h2.stage >= 1 && sim().r2.h2.purge >= 1; } },
+
+    { cam: OVER, frame: "h2",
+      say: "空气排尽后点燃。氢气在氯气中安静燃烧，发出苍白色火焰，瓶口出现白雾。",
+      act: { k: "h2", at: 2.6 },
+      until: function () { return sim().r2.h2.done; } },
+
+    { cam: OVER, frame: "ag",
+      say: "最后检验氯离子。向氯化钠溶液里滴入硝酸银，立即出现白色凝乳状沉淀。",
+      act: { k: "ag", at: 2.6 },
+      until: function () { return sim().r2.ag.done; } },
+
     { cam: OVER, frame: "wide",
       say: "最后结束实验。先熄灭酒精灯，等装置冷却，再关闭分液漏斗活塞。",
       act: { k: "lamp", v: false, at: 3.0 }, act2: { k: "cock", v: false, at: 8.0 } },
@@ -236,6 +280,7 @@ window.AF = window.AF || {};
       goal.tz = g.c[2];
       goal.dist = g.r * 3.1;
       if (g.pol !== undefined) goal.pol = g.pol;
+      if (g.az !== undefined) goal.az = g.az;
     } else {
       goal.dist = s.cam.dist * 1.34;
       goal.tx = s.cam.tx;
@@ -270,12 +315,19 @@ window.AF = window.AF || {};
     enter(D.idx, goal);
   }
 
-  D.start = function () {
+  D.start = function (opt) {
     if (!D.cap) build();
-    if (AF.Sound && !AF.Sound.ready) AF.Sound.init();
+    if (AF.Sound && !AF.Sound.ready && !(opt && opt.noSound)) AF.Sound.init();
     if (AF.Modes) AF.Modes.silent = true;
     if (AF.app) AF.app.leakHold = true;
     document.body.classList.add("demo-on");
+    // 演示时两栏都真正收起：画面占满，相机也重新按整屏取景。
+    // 只用 CSS 把栏位压透明是不够的 —— 可用区域没变，镜头还是偏的。
+    if (AF.Layout) {
+      D.wasOpen = { left: AF.Layout.left, right: AF.Layout.right };
+      AF.Layout.set("left", false);
+      AF.Layout.set("right", false);
+    }
     if (AF.app && AF.app.resetAll) AF.app.resetAll(true);   // 保留装配状态，避免闪一下
     if (AF.Assembly) AF.Assembly.setInitial(AF.Assembly.initial);
     buildTimeline();
@@ -295,7 +347,13 @@ window.AF = window.AF || {};
     if (db) db.textContent = "自动演示";
     if (D.btn) D.btn.textContent = "暂停";
     document.body.classList.remove("demo-on");
+    if (AF.Layout && D.wasOpen) {
+      AF.Layout.set("left", D.wasOpen.left);
+      AF.Layout.set("right", D.wasOpen.right);
+      D.wasOpen = null;
+    }
     if (D.cap) D.cap.classList.remove("on");
+    if (AF.app && AF.app.hand) AF.app.hand("off");
     if (AF.Sound && AF.Sound.stopSay) AF.Sound.stopSay();
     if (AF.Modes) AF.Modes.silent = false;
     if (AF.app) AF.app.leakHold = false;

@@ -28,6 +28,7 @@ window.AF = window.AF || {};
     mat.customProgramCacheKey = function () { return key + "_tint"; };
     return mat;
   }
+  AF.tintable = tintable;
 
   /* ------------------------------------------------ 试纸 / 布条的可反应材质 */
   // 氯气从瓶底往上走，最先碰到的是试纸下端，所以变色是从下往上推进的，
@@ -373,9 +374,9 @@ window.AF = window.AF || {};
 
       /* ---------------- 气体体积 ---------------- */
       // 氯气：薄处是很淡的黄绿，厚处才显出黄绿色。σ 是每单位光程的消光系数。
-      var GAS = { pale: 0xe6efb4, deep: 0xa8c94c, sigma: 0.155 };
+      var GAS = { pale: 0xe6efb4, deep: 0xa8c94c, sigma: 0.05 };
       this.gasFlask = AF.makeGasPair(lab.flask,
-        { pale: GAS.pale, deep: GAS.deep, sigma: 0.13, scale: 1.75 });
+        { pale: GAS.pale, deep: GAS.deep, sigma: 0.042, scale: 1.75 });
       this.gasWash1 = AF.makeGasPair(lab.wash1,
         { pale: GAS.pale, deep: GAS.deep, sigma: GAS.sigma, scale: 1.15 });
       this.gasWash2 = AF.makeGasPair(lab.wash2,
@@ -385,17 +386,23 @@ window.AF = window.AF || {};
       this.gasProp = AF.makeGasPair(lab.prop,
         { pale: GAS.pale, deep: GAS.deep, sigma: GAS.sigma, scale: 1.0 });
 
-      // 漏气时瓶塞处逸出的氯气（球形，R 固定）
+      // 漏气时瓶塞处逸出的氯气：没有容器约束，按羽流衰减，形体由密度决定
       this.gasLeak = AF.makeGasPair(lab.flask,
-        { pale: GAS.pale, deep: GAS.deep, sigma: 0.09, scale: 2.4 });
+        { pale: GAS.pale, deep: GAS.deep, sigma: 0.045, scale: 2.4 });
       this.gasLeak.back.geometry = this.gasLeak.front.geometry =
         new THREE.SphereGeometry(3.4, 20, 14);
       this.gasLeak.back.position.set(0, AF.H.stopperY + 3.0 - AF.H.flaskY, 0);
       this.gasLeak.front.position.copy(this.gasLeak.back.position);
       this.gasLeak.back.renderOrder = 33;
       this.gasLeak.front.renderOrder = 34;
-      this.gasLeak.u.uRFix.value = 3.4;
-      this.gasLeak.uf.uRFix.value = 3.4;
+      var leakW = new THREE.Vector3();
+      lab.flask.updateWorldMatrix(true, false);
+      lab.flask.getWorldPosition(leakW);
+      [this.gasLeak.u, this.gasLeak.uf].forEach(function (u) {
+        u.uRFix.value = 2.0;
+        u.uAxis.value.set(leakW.x, leakW.z);
+        u.uRadial.value = 1;
+      });
 
       /* ---------------- 导管里的氯气 ---------------- */
       // 玻璃导管和乳胶管里的气柱：沿管长画一层带流动条纹的气芯，

@@ -8,11 +8,15 @@ window.AF = window.AF || {};
   var dom = {};
 
   /* ------------------------------------------------------------ 步骤定义 */
+  // 每一步四段：op 操作 / pheno 现象 / prin 原理 / eq 方程式。hints 是四级提示。
   var STEPS = [
     {
       id: "leak",
+      acts: ["leak", "lamp"],
       title: "检查装置气密性",
-      desc: "关闭分液漏斗活塞，微热圆底烧瓶。瓶内气体受热膨胀，从尾气漏斗边缘冒出气泡；停止加热后导管内形成一段液柱，说明装置不漏气。",
+      op: "关闭分液漏斗活塞，微热圆底烧瓶，观察尾气端；再停止加热。",
+      pheno: "微热时，倒扣漏斗边缘冒出一串气泡；停止加热后，NaOH 溶液升进漏斗颈，形成一段液柱。",
+      prin: "装置密闭时，瓶内气体受热膨胀只能从最后的出口排出；冷却收缩则把液体吸进漏斗颈。",
       done: function (s) { return s.leakChecked; },
       hints: [
         "这一步还缺一个动作。",
@@ -23,8 +27,11 @@ window.AF = window.AF || {};
     },
     {
       id: "mno2",
+      acts: ["mno2"],
       title: "加入二氧化锰",
-      desc: "用药匙把黑色二氧化锰粉末加进圆底烧瓶。",
+      op: "用药匙把二氧化锰粉末加进圆底烧瓶。",
+      pheno: "黑色粉末落在瓶底，瓶里仍然是空气。",
+      prin: "MnO₂ 作氧化剂，把浓盐酸里的 Cl⁻ 氧化成 Cl₂。",
       done: function (s) { return s.mno2Added; },
       hints: [
         "这一步还缺一个动作。",
@@ -35,8 +42,11 @@ window.AF = window.AF || {};
     },
     {
       id: "hcl",
+      acts: ["hcl", "cock"],
       title: "加入浓盐酸并打开活塞",
-      desc: "把浓盐酸倒进分液漏斗，再打开活塞，让浓盐酸逐滴落到二氧化锰上。",
+      op: "把浓盐酸倒进分液漏斗，再打开活塞，让浓盐酸逐滴落到二氧化锰上。",
+      pheno: "浓盐酸逐滴落下，瓶内液面缓慢上升；常温下几乎看不到气泡。",
+      prin: "用分液漏斗控制加酸速率，反应才能平稳。常温下 MnO₂ 与浓盐酸反应极慢。",
       done: function (s) { return s.hclAdded && s.cockOpen; },
       hints: [
         "这一步还缺一个动作。",
@@ -47,8 +57,12 @@ window.AF = window.AF || {};
     },
     {
       id: "heat",
+      acts: ["lamp"],
       title: "点燃酒精灯加热",
-      desc: "点燃酒精灯，用外焰加热石棉网。二氧化锰与浓盐酸共热开始产生氯气。",
+      op: "点燃酒精灯，用外焰加热石棉网。",
+      pheno: "烧瓶里出现气泡，黄绿色气体沿导管进入洗气瓶。",
+      prin: "加热提供反应所需的能量，MnO₂ 才能把 Cl⁻ 氧化成 Cl₂。",
+      eq: "MnO<sub>2</sub> + 4HCl(浓) —Δ→ MnCl<sub>2</sub> + Cl<sub>2</sub>↑ + 2H<sub>2</sub>O",
       done: function (s) { return s.lampOn && s.rate > 0; },
       hints: [
         "这一步还缺一个动作。",
@@ -59,44 +73,153 @@ window.AF = window.AF || {};
     },
     {
       id: "wash",
+      acts: [],
       title: "除杂与干燥",
-      desc: "氯气先通过饱和食盐水除去氯化氢，再通过浓硫酸干燥。观察两个洗气瓶里的气泡。",
+      op: "观察两个洗气瓶：洗气瓶①装饱和食盐水，洗气瓶②装浓硫酸。",
+      pheno: "两个洗气瓶的长导管末端都有连续气泡；经过浓硫酸后气体不再带水汽。",
+      prin: "HCl 极易溶于水，而 Cl₂ 在饱和食盐水中溶解度很小，所以用饱和食盐水除 HCl；浓硫酸吸水，用来干燥。除杂必须在干燥之前，否则刚干燥的氯气又会被水汽打湿。",
       done: function (s) { return s.flow > 0 && s.washPass > 1e-5; },
       hints: [
         "继续观察，气路还没有走通。",
         "看洗气瓶①的长导管末端，应该有气泡连续冒出。",
-        "生成的氯气中混有 HCl 和水蒸气。先用饱和食盐水除 HCl（HCl 极易溶于水，而 Cl₂ 在饱和食盐水中溶解度很小），再用浓硫酸干燥。",
+        "生成的氯气中混有 HCl 和水蒸气。先用饱和食盐水除 HCl，再用浓硫酸干燥。",
         "等两个洗气瓶里都有连续气泡，说明气路已经连通。"
       ]
     },
     {
       id: "collect",
+      acts: ["test"],
       title: "收集并验满",
-      desc: "氯气用向上排空气法收集在集气瓶里。把湿润的淀粉-KI 试纸放在短导管出口，试纸变蓝说明已满。",
+      op: "观察集气瓶；充满后把湿润的淀粉-KI 试纸放到短导管出口。",
+      pheno: "黄绿色气体从瓶底向上充满集气瓶；出口处的试纸变蓝。",
+      prin: "Cl₂ 密度约为空气的 2.5 倍，用向上排空气法：长导管进、短导管出。瓶内充满后氯气从短管逸出，把 I⁻ 氧化成 I₂，碘遇淀粉变蓝。",
+      eq: "Cl<sub>2</sub> + 2KI → 2KCl + I<sub>2</sub>",
       done: function (s) { return s.collectFill >= 0.98 && s.fullTest > 0.5; },
       hints: [
         "集气瓶里还没有充满氯气。",
         "看集气瓶后面的白纸：黄绿色气体应该从瓶底一直升到瓶塞。",
-        "氯气密度约为空气的 2.5 倍，所以用向上排空气法：长导管进、短导管出。瓶内充满后氯气才从短管逸出，此时出口处的湿润淀粉-KI 试纸会变蓝。",
+        "氯气密度比空气大，用向上排空气法收集。充满后氯气从短导管逸出，此时出口处的湿润淀粉-KI 试纸会变蓝。",
         "等集气瓶充满后，点击表面皿上的淀粉-KI 试纸把它移到出口处。"
       ]
     },
     {
       id: "verify",
+      acts: [],
       title: "验证氯气的性质",
-      desc: "观察性质验证瓶：干燥布条不褪色，湿润布条褪色；湿润淀粉-KI 试纸变蓝，湿润蓝色石蕊试纸先变红后褪色。",
+      op: "观察性质验证瓶里的两条布条和两条试纸。",
+      pheno: "干燥布条不褪色，湿润布条褪色；湿润淀粉-KI 试纸变蓝；湿润蓝色石蕊试纸先变红，然后褪色。",
+      prin: "起漂白作用的不是 Cl₂ 本身，而是 Cl₂ 与水反应生成的 HClO。HClO 有强氧化性；HCl 使石蕊变红，HClO 再把它漂白。",
+      eq: "Cl<sub>2</sub> + H<sub>2</sub>O ⇌ HCl + HClO",
       done: function (s) { return s.wetBleach > 0.9 && s.dryBleach < 0.05 && s.kiBlue > 0.8; },
       hints: [
         "继续观察，性质验证瓶里的现象还没出来。",
         "氯气要先把集气瓶充满，才会进入后面的性质验证瓶。",
-        "干燥氯气没有漂白性，干燥布条不褪色；氯气溶于水生成 HCl 和 HClO，HClO 有强漂白性，所以湿润布条褪色。Cl₂ + 2KI → 2KCl + I₂，碘遇淀粉变蓝。",
+        "干燥氯气没有漂白性，干燥布条不褪色；氯气溶于水生成 HCl 和 HClO，HClO 有强漂白性，所以湿润布条褪色。",
         "等性质验证瓶里充满氯气，四条试纸和布条的现象都会出现。"
       ]
     },
     {
+      id: "na",
+      acts: ["na"],
+      title: "钠在氯气中燃烧",
+      op: "取下钠瓶的玻璃片，把燃烧匙里的钠在瓶口点燃，伸入盛满氯气的瓶中。（后排的瓶子里是预先收集满的氯气）",
+      pheno: "钠剧烈燃烧，发出黄色火焰，产生大量白烟，瓶内的黄绿色逐渐变浅。",
+      prin: "钠是活泼金属，在氯气中直接化合生成氯化钠；白烟是 NaCl 固体小颗粒。",
+      eq: "2Na + Cl<sub>2</sub> —Δ→ 2NaCl",
+      done: function (s) { return s.r2.na.done; },
+      hints: [
+        "这一步还缺一个动作。",
+        "钠瓶的玻璃片还没取下来，燃烧匙也还没点燃。",
+        "钠在氯气中燃烧需要先在瓶口点燃，再伸入瓶中。钠保存在煤油里，取出后要吸干煤油。",
+        "按底部的「钠燃烧」。"
+      ]
+    },
+    {
+      id: "cu",
+      acts: ["cu"],
+      title: "铜丝在氯气中燃烧",
+      op: "把铜丝在瓶口点燃，伸入盛满氯气的瓶中；反应结束后加少量水。",
+      pheno: "铜丝剧烈燃烧，产生棕黄色的烟；加水后固体溶解，溶液呈蓝绿色。",
+      prin: "氯气把铜氧化成 +2 价，生成 CuCl₂；Cu²⁺ 在水溶液里呈蓝绿色。",
+      eq: "Cu + Cl<sub>2</sub> —Δ→ CuCl<sub>2</sub>",
+      done: function (s) { return s.r2.cu.done; },
+      hints: [
+        "这一步还缺一个动作。",
+        "铜丝还没点燃，或者反应后还没加水。",
+        "铜丝在氯气中燃烧生成棕黄色的 CuCl₂ 固体小颗粒；加少量水后溶解，溶液呈蓝绿色。",
+        "按底部的「铜丝燃烧」。"
+      ]
+    },
+    {
+      id: "fe",
+      acts: ["fe"],
+      title: "铁丝在氯气中燃烧",
+      op: "把铁丝在瓶口点燃，伸入盛满氯气的瓶中；反应结束后加少量水。",
+      pheno: "铁丝剧烈燃烧，产生棕褐色的烟；加水后溶液呈棕黄色。",
+      prin: "氯气氧化性强，把变价金属铁直接氧化到 +3 价，产物是 FeCl₃ 而不是 FeCl₂；Fe³⁺ 在水溶液里呈棕黄色。",
+      eq: "2Fe + 3Cl<sub>2</sub> —Δ→ 2FeCl<sub>3</sub>",
+      done: function (s) { return s.r2.fe.done; },
+      hints: [
+        "这一步还缺一个动作。",
+        "铁丝还没点燃，或者反应后还没加水。",
+        "铁丝在氯气中燃烧生成棕褐色的 FeCl₃；氯气把铁氧化到最高价态，所以不会停在 FeCl₂。",
+        "按底部的「铁丝燃烧」。"
+      ]
+    },
+    {
+      id: "h2purge",
+      acts: ["h2"],
+      title: "通入氢气排尽空气",
+      op: "从氢气发生装置向盛满氯气的瓶中通入氢气，先把瓶里的空气排尽。",
+      pheno: "导管口有气泡冒出，瓶内的黄绿色被逐渐冲淡。",
+      prin: "氢气和空气混合后点燃会爆炸，所以必须先通氢气把空气排尽，再点燃。",
+      done: function (s) { return s.r2.h2.stage >= 1 && s.r2.h2.purge >= 1; },
+      hints: [
+        "这一步还缺一个动作。",
+        "瓶里还有空气，现在点燃会爆炸。",
+        "先通入氢气把瓶里的空气排尽，等导管口出来的气体比较纯了再点燃。",
+        "按底部的「通入氢气」。"
+      ]
+    },
+    {
+      id: "h2ignite",
+      acts: ["h2"],
+      title: "点燃氢气",
+      op: "空气排尽后点燃氢气，把导管口伸入氯气中。",
+      pheno: "氢气在氯气中安静燃烧，发出苍白色火焰，瓶口出现白雾。",
+      prin: "生成的 HCl 遇空气中的水汽形成盐酸小液滴，就是瓶口的白雾。",
+      eq: "H<sub>2</sub> + Cl<sub>2</sub> —点燃→ 2HCl",
+      done: function (s) { return s.r2.h2.done; },
+      hints: [
+        "这一步还缺一个动作。",
+        "氢气已经通了，但还没有点燃。",
+        "空气排尽后点燃氢气，氢气在氯气中安静燃烧，瓶口出现白雾。",
+        "按底部的「点燃氢气」。"
+      ]
+    },
+    {
+      id: "ag",
+      acts: ["ag"],
+      title: "氯离子检验",
+      op: "用滴管向盛有 NaCl 溶液的试管里滴入 AgNO₃ 溶液。",
+      pheno: "滴入处立即出现白色凝乳状沉淀，沉淀不溶于稀硝酸。",
+      prin: "Ag⁺ 与 Cl⁻ 结合生成难溶的 AgCl。检验前先加稀硝酸酸化，排除 CO₃²⁻、SO₃²⁻ 的干扰。",
+      eq: "AgNO<sub>3</sub> + NaCl → AgCl↓ + NaNO<sub>3</sub>",
+      done: function (s) { return s.r2.ag.done; },
+      hints: [
+        "这一步还缺一个动作。",
+        "滴管还没有移到试管上方。",
+        "向 NaCl 溶液里滴加 AgNO₃，会生成不溶于稀硝酸的白色 AgCl 沉淀。",
+        "按底部的「氯离子检验」。"
+      ]
+    },
+    {
       id: "shut",
+      acts: ["lamp", "cock"],
       title: "结束实验",
-      desc: "先熄灭酒精灯，再关闭分液漏斗活塞。顺序不能颠倒。",
+      op: "先熄灭酒精灯，等装置冷却后再关闭分液漏斗活塞。",
+      pheno: "气泡逐渐停止，装置慢慢冷却。",
+      prin: "先熄灯冷却再关活塞，装置内气体收缩时不会把吸收液倒吸进前面的瓶子。",
       done: function (s) { return s.reacted && !s.lampOn && !s.cockOpen; },
       hints: [
         "实验还没有结束。",
@@ -151,7 +274,7 @@ window.AF = window.AF || {};
     },
     ORDER_SHUTDOWN: {
       title: "结束顺序错误",
-      step: 8,
+      step: 14,
       varName: "压强",
       effect: "倒吸",
       cause: "结束实验时必须先熄灭酒精灯、再关闭分液漏斗活塞。如果先关活塞，瓶内气体冷却收缩，压强下降，NaOH 溶液会沿导管倒吸进前面的装置。",
@@ -180,6 +303,22 @@ window.AF = window.AF || {};
       effect: "没有反应物",
       cause: "烧瓶里还没有反应物，加热也不会产生氯气。",
       hint: "烧瓶里还没有反应物，先加入二氧化锰和浓盐酸。"
+    },
+    OUT_OF_ORDER: {
+      title: "步骤顺序不对",
+      step: 1,
+      varName: "实验顺序",
+      effect: "现象出不来",
+      cause: "实验必须按顺序做：后面的装置依赖前面的结果，跳步会让现象出不来，甚至出现危险（例如空气没排尽就点燃氢气）。",
+      hint: "这一步还没轮到，先把当前步骤做完。"
+    },
+    H2_NOT_PURGED: {
+      title: "空气还没排尽",
+      step: 11,
+      varName: "氢气纯度",
+      effect: "爆炸",
+      cause: "氢气和空气混合后点燃会爆炸，必须先通氢气把瓶里的空气排尽，再点燃。",
+      hint: "先通入氢气排尽空气，再点燃。"
     }
   };
 
@@ -220,7 +359,8 @@ window.AF = window.AF || {};
     bar.innerHTML =
       '<button data-mode="standard" class="on">标准模式</button>' +
       '<button data-mode="explore">探索模式</button>';
-    document.body.appendChild(bar);
+    var host = document.getElementById("topbar") || document.body;
+    host.insertBefore(bar, host.firstChild);
     dom.bar = bar;
     bar.addEventListener("click", function (e) {
       var b = e.target.closest("button");
@@ -230,10 +370,19 @@ window.AF = window.AF || {};
   }
 
   function buildCard() {
-    var card = document.createElement("section");
-    card.id = "modecard";
-    document.body.appendChild(card);
-    dom.card = card;
+    dom.card = document.getElementById("rail-left");
+    if (!dom.card) {
+      var card = document.createElement("section");
+      card.id = "rail-left";
+      document.body.appendChild(card);
+      dom.card = card;
+    }
+    dom.card.addEventListener("click", function (e) {
+      var li = e.target.closest(".st-list li");
+      if (!li) return;
+      st.view = Number(li.getAttribute("data-i"));
+      renderRail();
+    });
   }
 
   function buildReview() {
@@ -259,6 +408,7 @@ window.AF = window.AF || {};
   function setMode(mode) {
     st.mode = mode;
     st.step = 0;
+    st.view = 0;
     st.hint = 0;
     st.hintsUsed = 0;
     st.errors = 0;
@@ -285,6 +435,7 @@ window.AF = window.AF || {};
   // 需要从零搭建时，临时插在最前面的一步
   var STEP_ASSEMBLE = {
     id: "assemble",
+    acts: [],
     title: "组装装置",
     desc: "把圆底烧瓶放到石棉网上，垫上双孔橡胶塞，插上分液漏斗和导气管，再依次摆好酒精灯、两个洗气瓶、集气瓶、性质验证瓶，最后把烧杯和倒扣漏斗放在尾气端。",
     done: function () { return !AF.Assembly || AF.Assembly.isComplete(); },
@@ -305,10 +456,12 @@ window.AF = window.AF || {};
   function currentStep() { return STEPS[st.step] || null; }
 
   function advance() {
+    var before = st.step;
     while (st.step < STEPS.length && !STEPS[st.step].manual && STEPS[st.step].done(AF.app.sim)) {
       st.step++;
       st.hint = 0;
     }
+    if (st.step !== before) st.view = st.step;
     if (st.step >= STEPS.length) finish();
   }
 
@@ -349,7 +502,9 @@ window.AF = window.AF || {};
     if (!step) return true;
     var bad = null;
 
-    if (action === "leak" && sim.leakChecked) bad = "REPEAT_ADD";
+    // 这一步还没轮到的动作直接拦下：后面的装置依赖前面的结果
+    if (allowedActs().indexOf(action) < 0) bad = "OUT_OF_ORDER";
+    else if (action === "leak" && sim.leakChecked) bad = "REPEAT_ADD";
     else if (action === "mno2") {
       if (sim.mno2Added) bad = "REPEAT_ADD";
       else if (!sim.leakChecked) bad = "NO_LEAKCHECK";
@@ -373,12 +528,27 @@ window.AF = window.AF || {};
       }
     } else if (action === "test") {
       if (sim.collectFill < 0.02) bad = "NO_GAS";
+    } else if (action === "na" || action === "cu" || action === "fe" || action === "ag") {
+      if (sim.r2[action].stage !== 0) bad = "REPEAT_ADD";
+    } else if (action === "h2") {
+      var hs = sim.r2.h2;
+      if (hs.stage >= 2) bad = "REPEAT_ADD";
+      else if (hs.stage === 1 && hs.purge < 1) bad = "H2_NOT_PURGED";
     }
 
     if (bad) { fail(bad); return false; }
     record(action, true);
     return true;
   };
+
+  // 已经做到第 st.step 步时，允许出现的动作：当前步骤和之前所有步骤的动作
+  function allowedActs() {
+    var u = [];
+    for (var i = 0; i <= st.step && i < STEPS.length; i++) {
+      (STEPS[i].acts || []).forEach(function (a) { if (u.indexOf(a) < 0) u.push(a); });
+    }
+    return u;
+  }
 
   function fail(code) {
     var e = ERR[code];
@@ -433,21 +603,37 @@ window.AF = window.AF || {};
   }
   M.flash = flashHint;
 
-  /* ------------------------------------------------------------ 渲染卡片 */
-  function renderCard() {
+  /* ------------------------------------------------------------ 渲染步骤栏 */
+  function sec(title, text, cls) {
+    if (!text) return "";
+    return '<div class="st-sec"><b>' + title + '</b><p' + (cls ? ' class="' + cls + '"' : "") +
+      ">" + text + "</p></div>";
+  }
+
+  function renderRail() {
     var c = dom.card;
     if (!c) return;
 
     if (st.mode === "standard") {
-      var step = STEPS[st.step];
-      if (st.step >= STEPS.length) { c.innerHTML = ""; return; }
-      var idx = st.step + 1;
+      var n = STEPS.length;
+      if (st.step >= n) { c.innerHTML = ""; return; }
+      var vi = (st.view == null || st.view >= n || st.view < 0) ? st.step : st.view;
+      var shown = STEPS[vi];
+      var cur = STEPS[st.step];
+
       var dots = STEPS.map(function (s, i) {
         return '<i class="' + (i < st.step ? "done" : i === st.step ? "on" : "") + '"></i>';
       }).join("");
 
+      var list = STEPS.map(function (s, i) {
+        return '<li data-i="' + i + '" class="' +
+          (i < st.step ? "done" : i === st.step ? "on" : "") +
+          (i === vi ? " sel" : "") + '"><span class="n">' + (i + 1) + "</span>" +
+          "<span>" + s.title + "</span></li>";
+      }).join("");
+
       var body;
-      if (step.manual) {
+      if (shown.manual) {
         body =
           '<p class="mq">' + QUIZ.q + "</p>" +
           QUIZ.options.map(function (o) {
@@ -455,20 +641,29 @@ window.AF = window.AF || {};
               "<b>" + o.k + "</b>" + o.text + "</button>";
           }).join("");
       } else {
-        body = '<p class="mdesc">' + step.desc + "</p>" +
+        body =
+          sec("操作", shown.op || shown.desc) +
+          sec("现象", shown.pheno, "wait") +
+          sec("原理", shown.prin) +
+          sec("方程式", shown.eq, "eq") +
           '<div class="mhint" id="mhint"></div>';
       }
 
+      var hintBtn = (vi === st.step && !shown.manual)
+        ? '<button class="mbtn" id="mhintbtn">提示' + (st.hint > 0 ? " ·" + st.hint + "/4" : "") + "</button>"
+        : "";
+
       c.innerHTML =
-        '<div class="card mcard">' +
-        '<div class="mhead"><span class="mtitle">第 ' + idx + " 步 / 共 " + STEPS.length + " 步</span>" +
-        '<span class="mdots">' + dots + "</span></div>" +
-        "<h3>" + step.title + "</h3>" +
+        '<div class="st-head"><span class="mtitle">标准模式 · ' + (st.step + 1) + " / " + n +
+        '</span><span class="mdots">' + dots + "</span></div>" +
+        '<ol class="st-list">' + list + "</ol>" +
+        '<div class="st-detail">' +
+        "<h3>" + shown.title + "<em>" +
+        (vi === st.step ? "当前步骤" : "第 " + (vi + 1) + " 步 · 仅供参考") + "</em></h3>" +
         body +
-        '<div class="mfoot">' +
-        '<button class="mbtn" id="mhintbtn">提示 ' + (st.hint > 0 ? "·" + st.hint + "/4" : "") + "</button>" +
-        "</div>" +
-        (st.hint > 0 ? '<p class="mhintlevel">' + step.hints[st.hint - 1] + "</p>" : "") +
+        (vi === st.step && st.hint > 0 && !shown.manual
+          ? '<p class="mhintlevel">' + cur.hints[st.hint - 1] + "</p>" : "") +
+        '<div class="mfoot">' + hintBtn + "</div>" +
         "</div>";
 
       var hb = $("mhintbtn");
@@ -478,20 +673,22 @@ window.AF = window.AF || {};
       });
     } else {
       c.innerHTML =
-        '<div class="card mcard">' +
-        '<div class="mhead"><span class="mtitle">自由探索</span></div>' +
-        "<h3>任务目标</h3>" +
-        '<p class="mdesc">' + ((AF.Assembly && !AF.Assembly.isComplete())
+        '<div class="st-head"><span class="mtitle">探索模式</span></div>' +
+        '<div class="st-detail">' +
+        "<h3>任务目标<em>不判对错，做完再核验</em></h3>" +
+        '<div class="st-sec"><b>目标</b><p>' + ((AF.Assembly && !AF.Assembly.isComplete())
           ? "先把装置搭好——烧瓶垫上石棉网，塞上双孔塞，插上分液漏斗和导气管，摆好洗气瓶、集气瓶、性质验证瓶和尾气吸收装置；再制取并收集氯气，验证它的性质，最后按正确顺序结束。"
-          : "制取并收集一瓶氯气，验证干燥与湿润条件下漂白性的差异、氯气的氧化性和氯水的酸性，最后按正确顺序结束实验，并说明洗气顺序。") + "</p>" +
+          : "制取并收集一瓶氯气，验证干燥与湿润条件下漂白性的差异、氯气的氧化性和氯水的酸性；再做金属在氯气中燃烧、氢气在氯气中燃烧和氯离子检验；最后按正确顺序结束实验。") +
+        "</p></div>" +
+        '<div class="st-sec"><b>提示</b><p>右侧面板可以调参数：把盐酸调稀、把尾气吸收去掉、把漏斗换成导管，看看会发生什么。</p></div>' +
         '<p class="mnote">系统不会提示对错。做完后提交，由系统核验结果与过程。</p>' +
-        '<div class="mfoot">' +
-        '<button class="mbtn primary" id="msubmit">提交核验</button>' +
-        "</div></div>";
+        '<div class="mfoot"><button class="mbtn primary" id="msubmit">提交核验</button></div>' +
+        "</div>";
       var sb = $("msubmit");
       if (sb) sb.addEventListener("click", function () { M.submit(); });
     }
   }
+  var renderCard = renderRail;
 
   function answer(k, btn) {
     var opt = null;
@@ -656,7 +853,7 @@ window.AF = window.AF || {};
 
   M.reset = function () {
     applyAssemblyStep();
-    st.step = 0; st.hint = 0; st.hintsUsed = 0; st.errors = 0;
+    st.step = 0; st.view = 0; st.hint = 0; st.hintsUsed = 0; st.errors = 0;
     st.answered = false; st.log = []; st.seq = 0; st.finished = false;
     st.t0 = performance.now();
     dom.review.classList.remove("on");
@@ -665,6 +862,19 @@ window.AF = window.AF || {};
 
   M.stepCount = function () { return STEPS.length; };
   M.currentStepId = function () { var s = currentStep(); return s ? s.id : null; };
+  M.stepIndex = function () { return st ? st.step : 0; };
+
+  /* 当前步骤允许出现的底部按钮：标准模式只给这一步用得上的动作，
+     观察型步骤（没有动作）给出到目前为止用过的动作，免得学生卡住时无从下手。
+     探索模式给全部。返回 null 表示不限制。 */
+  M.acts = function () {
+    if (!st || st.mode !== "standard") return null;
+    var s = STEPS[st.step];
+    if (!s) return null;
+    if (s.acts && s.acts.length) return s.acts;
+    return allowedActs();
+  };
+  M.isDone = function (i) { return !!st && i < st.step; };
 
   AF.Modes = M;
 })(window.AF);

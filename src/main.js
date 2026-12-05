@@ -40,6 +40,7 @@
   var M = AF.buildMaterials();
   var lab = AF.buildLab(scene, M);
   var vfx = AF.VFX.build(scene, M, lab);
+  vfx.buildRow2(scene, M, lab);
   var sim = new AF.Sim();
 
   /* ------------------------------------------------ 背景通道（玻璃折射） */
@@ -203,7 +204,13 @@
     sepStopper: "分液漏斗玻璃塞", ventcap: "三通侧口橡胶帽",
     "strip-dry": "干燥有色布条", "strip-wet": "湿润有色布条",
     "strip-ki": "湿润淀粉-KI 试纸", "strip-litmus": "湿润蓝色石蕊试纸",
-    fulltest: "验满用淀粉-KI 试纸", spare: "备用石蕊试纸"
+    fulltest: "验满用淀粉-KI 试纸", spare: "备用石蕊试纸",
+    "burn-na": "集气瓶（钠燃烧用）", "burn-cu": "集气瓶（铜丝燃烧用）",
+    "burn-fe": "集气瓶（铁丝燃烧用）", h2bottle: "集气瓶（氢气燃烧用）",
+    h2src: "氢气发生装置", "tube-nacl": "试管（NaCl 溶液）",
+    "tube-agno3": "试管（AgNO₃ 溶液）", dropper: "胶头滴管", rack: "试管架",
+    ministand: "小铁架台", "spoon-na": "燃烧匙（钠）", "spoon-cu": "燃烧匙（铜丝）",
+    "spoon-fe": "燃烧匙（铁丝）", water: "烧杯（蒸馏水）", "dish-na": "表面皿（煤油中的钠）"
   };
   // 拾取 id → 说明卡 id
   var INFO_OF = { cock: "sep", sepStopper: "sep", ventcap: "collect", lampCap: "lampCap" };
@@ -215,14 +222,20 @@
     { id: "flask",    text: "圆底烧瓶",             a: [-53.0, 21.0, 0],  side: "left",  dy: 0 },
     { id: "lamp",     text: "酒精灯",               a: [-51.5, 5.5, 0],   side: "left",  dy: 0 },
     { id: "delivery", text: "导气管",               a: [-40.5, 36.4, 0],  side: "right", dy: -6 },
-    { id: "wash1",    text: "洗气瓶① 饱和食盐水",   a: [-24.5, 17.2, 0],  side: "right", dy: -4 },
-    { id: "wash2",    text: "洗气瓶② 浓硫酸",       a: [-5.5, 17.2, 0],   side: "right", dy: -4 },
-    { id: "collect",  text: "集气瓶",               a: [13.5, 17.2, 0],   side: "right", dy: -4 },
-    { id: "prop",     text: "性质验证瓶",           a: [32.5, 17.2, 0],   side: "right", dy: -4 },
+    { id: "wash1",    text: "洗气瓶①", sub: "饱和食盐水", a: [-24.5, 17.2, 0],  side: "right", dy: -4 },
+    { id: "wash2",    text: "洗气瓶②", sub: "浓硫酸",     a: [-5.5, 17.2, 0],   side: "right", dy: -4 },
+    { id: "collect",  text: "集气瓶",                   a: [13.5, 17.2, 0],   side: "right", dy: -4 },
+    { id: "prop",     text: "性质验证瓶",               a: [32.5, 17.2, 0],   side: "right", dy: -4 },
     { id: "beaker",   text: "NaOH 溶液",            a: [45.6, 12.6, 0],   side: "left",  dy: 0 },
     { id: "hcl",      text: "浓盐酸",               a: [-16.0, 14.6, 13], side: "right", dy: 0 },
     { id: "mno2",     text: "二氧化锰",             a: [3.0, 13.4, 13],   side: "right", dy: 0 },
-    { id: "dish",     text: "表面皿",               a: [33.6, 1.6, 16],   side: "right", dy: 0 }
+    { id: "dish",     text: "表面皿",               a: [33.6, 1.6, 16],   side: "right", dy: 0 },
+    { id: "r2na",     text: "钠燃烧",               a: [-42.5, 33.0, -22], side: "right", dy: 0 },
+    { id: "r2cu",     text: "铜丝燃烧",             a: [-25.5, 33.0, -22], side: "right", dy: 0 },
+    { id: "r2fe",     text: "铁丝燃烧",             a: [-8.5, 33.0, -22],  side: "right", dy: 0 },
+    { id: "r2h2",     text: "氢气燃烧",             a: [8.5, 38.5, -22],   side: "right", dy: 0 },
+    { id: "r2src",    text: "氢气发生装置",         a: [28.5, 19.0, -22],  side: "right", dy: 0 },
+    { id: "r2ion",    text: "氯离子检验",           a: [42.5, 33.0, -22],  side: "right", dy: 0 }
   ];
   var LABEL_BIND = {
     stand: lab.stand, flask: lab.flask, sep: lab.sep, lamp: lab.lamp,
@@ -234,7 +247,8 @@
   var labelEls = LABELS.map(function (L) {
     var d = document.createElement("div");
     d.className = "lab";
-    d.innerHTML = "<i></i><span>" + L.text + "</span>";
+    d.innerHTML = "<i></i><span>" + L.text +
+      (L.sub ? "<em>" + L.sub + "</em>" : "") + "</span>";
     if (L.side === "left") {
       d.style.flexDirection = "row-reverse";
       d.style.transform = "translate(-100%, -50%)";
@@ -301,12 +315,13 @@
 
   /* -------------------------------------------------------------- camera */
   var VIEWS = {
-    overview: { az: 0, pol: 1.30, dist: 140, tx: 8, ty: 23, tz: 0 },
-    parts:    { az: 0, pol: 1.12, dist: 158, tx: 6, ty: 16, tz: 10 },
+    overview: { az: 0, pol: 1.30, dist: 140, tx: -4, ty: 23, tz: 0 },
+    parts:    { az: 0, pol: 1.12, dist: 158, tx: -4, ty: 16, tz: 10 },
     flask:    { az: 0.20, pol: 1.34, dist: 100, tx: -44, ty: 26, tz: 0 },
     collect:  { az: 0.10, pol: 1.34, dist: 60, tx: 13, ty: 9, tz: 0 },
     prop:     { az: -0.06, pol: 1.34, dist: 60, tx: 31, ty: 9, tz: 0 },
-    tail:     { az: -0.18, pol: 1.34, dist: 58, tx: 49, ty: 7, tz: 0 }
+    tail:     { az: -0.18, pol: 1.34, dist: 58, tx: 49, ty: 7, tz: 0 },
+    row2:     { az: 0, pol: 1.22, dist: 122, tx: 0, ty: 22, tz: -20 }
   };
   var cam = { az: 0, pol: 1.30, dist: 140, tx: 8, ty: 23, tz: 0 };
   var goal = { az: 0, pol: 1.30, dist: 140, tx: 8, ty: 23, tz: 0 };
@@ -337,10 +352,11 @@
 
   function applyCamera() {
     var sp = Math.sin(cam.pol), cp = Math.cos(cam.pol);
+    var d = cam.dist * (AF.Layout ? AF.Layout.k : 1);
     camera.position.set(
-      cam.tx + cam.dist * sp * Math.sin(cam.az),
-      cam.ty + cam.dist * cp,
-      cam.tz + cam.dist * sp * Math.cos(cam.az)
+      cam.tx + d * sp * Math.sin(cam.az),
+      cam.ty + d * cp,
+      cam.tz + d * sp * Math.cos(cam.az)
     );
     camera.lookAt(cam.tx, cam.ty, cam.tz);
   }
@@ -353,6 +369,7 @@
     cam.tx += (goal.tx - cam.tx) * k;
     cam.ty += (goal.ty - cam.ty) * k;
     cam.tz += (goal.tz - cam.tz) * k;
+    if (AF.Layout) AF.Layout.step(dt);
     applyCamera();
   }
 
@@ -671,7 +688,8 @@
   var pour = { active: false, kind: "", t: 0, fired: false, snd: false, liftK: 0, cfg: null };
 
   function startPour(kind) {
-    if (pour.active || leakSeq) return;
+    if (pour.active) return;
+    if (leakSeq) { if (AF.toast) AF.toast("正在检查气密性，请稍候"); return; }
     if ((kind === "mno2" && sim.mno2Added) || (kind === "hcl" && sim.hclAdded)) return;
     var c = POUR[kind];
     if (AF.Modes && !AF.Modes.guard(c.guard)) return;
@@ -812,7 +830,7 @@
 
   /* ------------------------------------------------------- 活塞 / 酒精灯 */
   function doCock(v) {
-    if (pour.active) return;
+    if (pour.active) { if (AF.toast) AF.toast("正在加药品，请稍候"); return; }
     var want = v === undefined ? !sim.cockOpen : !!v;
     if (want === sim.cockOpen) return;
     if (AF.Modes && !AF.Modes.guard("cock")) return;
@@ -853,8 +871,7 @@
   }
 
   /* -------------------------------------------------------------- 验满 */
-  var testK = 0, testWant = 0;
-  var capMesh = lab.collect.userData.cap;
+  var testK = 0, testWant = 0;  var capMesh = lab.collect.userData.cap;
   var capHome = capMesh.position.clone();
   var capRest = new THREE.Vector3(AF.COL_HOLE, 0.56, 8.2);     // 集气瓶局部坐标
   var paper = lab.strips.full;
@@ -896,13 +913,43 @@
       AF.lerp(paperHomeRot.z, 0, e));
   }
 
+  /* ------------------------------------------------------ 后排：性质验证 */
+  function doBurn(kind) {
+    if (pour.active) return;
+    if (AF.Modes && !AF.Modes.guard(kind)) return;
+    if (sim.burn(kind) && AF.Sound) AF.Sound.click();
+    refreshHint();
+  }
+
+  // 氢气：先通气排尽空气，排完后按钮变成"点燃"
+  function doH2() {
+    if (pour.active) return;
+    var s = sim.r2.h2;
+    if (AF.Modes && !AF.Modes.guard("h2")) return;
+    var ok = s.stage === 0 ? sim.h2Purge()
+            : (s.stage === 1 && s.purge >= 1 ? sim.h2Ignite() : false);
+    if (ok && AF.Sound) AF.Sound.click();
+    refreshHint();
+  }
+
+  function doAg() {
+    if (pour.active) return;
+    if (AF.Modes && !AF.Modes.guard("ag")) return;
+    if (sim.agTest() && AF.Sound) AF.Sound.click();
+    refreshHint();
+  }
+
   /* ------------------------------------------------------------------ ui */
   var UI = AF.UI.init();
   UI.update(sim);
+  if (AF.Layout) AF.Layout.init();
+  if (AF.Params) AF.Params.build(sim);
+  if (AF.Learn) AF.Learn.init();
 
   var btn = {
     leak: $("btn-leak"), mno2: $("btn-mno2"), hcl: $("btn-hcl"),
     cock: $("btn-cock"), lamp: $("btn-lamp"), test: $("btn-test"),
+    na: $("btn-na"), cu: $("btn-cu"), fe: $("btn-fe"), h2: $("btn-h2"), ag: $("btn-ag"),
     demo: $("btn-demo"), reset: $("btn-reset")
   };
   btn.leak.addEventListener("click", doLeak);
@@ -911,6 +958,11 @@
   btn.cock.addEventListener("click", function () { doCock(); });
   btn.lamp.addEventListener("click", function () { doLamp(); });
   btn.test.addEventListener("click", function () { doTest(); });
+  btn.na.addEventListener("click", function () { doBurn("na"); });
+  btn.cu.addEventListener("click", function () { doBurn("cu"); });
+  btn.fe.addEventListener("click", function () { doBurn("fe"); });
+  btn.h2.addEventListener("click", doH2);
+  btn.ag.addEventListener("click", doAg);
   btn.reset.addEventListener("click", function () { reset(); });
   btn.demo.addEventListener("click", function () {
     if (AF.Demo.isActive()) { AF.Demo.stop(); return; }
@@ -946,21 +998,41 @@
     return null;
   }
 
+  var ACT_KEYS = ["leak", "mno2", "hcl", "cock", "lamp", "test", "na", "cu", "fe", "h2", "ag"];
+  var FRONT_KEYS = ["leak", "mno2", "hcl", "cock", "lamp", "test"];
+  var BACK_KEYS = ["na", "cu", "fe", "h2", "ag"];
+
   function syncButtons() {
     var na = nextAction();
+    var allow = AF.Modes ? AF.Modes.acts() : null;
+    var h2s = sim.r2.h2;
     btn.cock.textContent = sim.cockOpen ? "关闭活塞" : "打开活塞";
     btn.lamp.textContent = sim.lampOn ? "熄灭酒精灯" : "点燃酒精灯";
     btn.test.textContent = sim.testHeld ? "撤下试纸" : "验满";
+    btn.h2.textContent = h2s.stage === 0 ? "通入氢气"
+      : (h2s.stage === 1 ? (h2s.purge >= 1 ? "点燃氢气" : "排空气中…") : "氢气燃烧中");
     btn.leak.disabled = !!leakSeq || pour.active;
     btn.mno2.disabled = pour.active || sim.mno2Added;
     btn.hcl.disabled = pour.active || sim.hclAdded;
     btn.cock.disabled = pour.active;
     btn.lamp.disabled = pour.active || !!leakSeq;
     btn.test.disabled = pour.active;
-    ["leak", "mno2", "hcl", "cock", "lamp", "test"].forEach(function (k) {
+    btn.na.disabled = pour.active || sim.r2.na.stage > 0;
+    btn.cu.disabled = pour.active || sim.r2.cu.stage > 0;
+    btn.fe.disabled = pour.active || sim.r2.fe.stage > 0;
+    btn.h2.disabled = pour.active || h2s.stage >= 2 || (h2s.stage === 1 && h2s.purge < 1);
+    btn.ag.disabled = pour.active || sim.r2.ag.stage > 0;
+
+    ACT_KEYS.forEach(function (k) {
       btn[k].classList.toggle("btn-primary", na === k);
       btn[k].classList.toggle("btn-ghost", na !== k);
+      btn[k].hidden = !!(allow && allow.indexOf(k) < 0);
     });
+    var frontOn = FRONT_KEYS.some(function (k) { return !btn[k].hidden; });
+    var backOn = BACK_KEYS.some(function (k) { return !btn[k].hidden; });
+    $("ag-front").hidden = !frontOn;
+    $("ag-back").hidden = !backOn;
+    if (AF.Layout) AF.Layout.measure();
   }
 
   var PART_NAME = {
@@ -1008,6 +1080,8 @@
     } else if (sim.lampOn || sim.cockOpen) {
       t = "现象都出来了。结束实验：<b>先熄灭酒精灯</b>，等装置冷却后再关闭分液漏斗活塞。";
     }
+    var w = AF.Params ? AF.Params.warn(sim) : "";
+    if (w) t = "<b>" + w + "</b>";
     UI.hint(t);
   }
 
@@ -1050,12 +1124,9 @@
   });
 
   var optLabels = $("opt-labels");
-  var optSlow = $("opt-slow");
   optLabels.addEventListener("change", function () {
     labelBox.style.display = optLabels.checked ? "" : "none";
   });
-  var slow = false;
-  optSlow.addEventListener("change", function () { slow = optSlow.checked; });
 
   var segBtns = Array.prototype.slice.call(document.querySelectorAll("#init-seg button"));
   function syncSeg() {
@@ -1106,6 +1177,8 @@
       AF.Assembly._hoseDirty = true;
     }
     vfx.reset();
+    vfx.resetRow2();
+    if (AF.Params) AF.Params.sync();
     if (AF.Sound) { AF.Sound.stopPour(); AF.Sound.stopRise(); }
     if (AF.Modes) AF.Modes.reset();
     AF.UI.hideInfo();
@@ -1128,6 +1201,13 @@
     },
     leaking: function () { return !!leakSeq; },
     leakHold: false,
+    // 面板里的方程式 / 思考题点击后飞到对应装置
+    focus: function (x, y, z, r, az, pol) {
+      goal.tx = x; goal.ty = y; goal.tz = z;
+      goal.dist = AF.clamp(r * 3.1, 44, 240);
+      goal.az = az === undefined ? goal.az : az;
+      goal.pol = pol === undefined ? goal.pol : pol;
+    },
     act: function (k, v) {
       if (k === "leak") return doLeak();
       if (k === "leakEnd") return endLeakHeat();
@@ -1136,6 +1216,9 @@
       if (k === "cock") return doCock(v);
       if (k === "lamp") return doLamp(v);
       if (k === "test") return doTest(v);
+      if (k === "na" || k === "cu" || k === "fe") return doBurn(k);
+      if (k === "h2") return doH2();
+      if (k === "ag") return doAg();
       if (k === "reset") return reset();
     }
   };
@@ -1168,8 +1251,8 @@
   function resize() {
     var w = window.innerWidth, h = window.innerHeight;
     renderer.setSize(w, h, false);
-    camera.aspect = w / h;
-    camera.updateProjectionMatrix();
+    if (AF.Layout) { AF.Layout.measure(); AF.Layout.applyCamera(camera); }
+    else { camera.aspect = w / h; camera.updateProjectionMatrix(); }
     sizeBgTarget();
     if (AF.Post) AF.Post.resize(w, h);
     measureBlocks();
@@ -1228,7 +1311,9 @@
       if (!cp || !cp.path) { HAND.off(); carryId = null; }
     }
     sim.tick(dt);
+    if (AF.Learn) AF.Learn.tick(sim, dt);
     vfx.update(dt, sim, AF.Assembly);
+    vfx.updateRow2(dt, sim);
     watchLeak();
 
     // 活塞手柄：关闭时竖直，打开时放平
@@ -1305,7 +1390,7 @@
     }
     if (q.get("stats")) statsOn(true);
     if (q.get("demo")) {
-      AF.Demo.start();
+      AF.Demo.start({ noSound: true });
       var at = Number(q.get("at") || 0);
       if (at > 0) {
         var frames = Math.round(at * 60);
@@ -1326,9 +1411,12 @@
   function frame() {
     requestAnimationFrame(frame);
     var raw = Math.min(clock.getDelta(), 0.06);
-    var dt = raw * (slow ? 0.35 : 1);
+    var dt = raw * (AF.Speed ? AF.Speed.value : 1);
 
-    stepWorld(dt);
+    // 倍速时把一帧拆成几个小步：stepWorld 内部按 0.05 s 封顶，
+    // 不拆的话 2× 以上会被悄悄削掉，实际倍速低于面板上写的数字。
+    var n = Math.max(1, Math.ceil(dt / 0.05));
+    for (var i = 0; i < n; i++) stepWorld(dt / n);
     if (AF.Modes) AF.Modes.update();
 
     /* 悬停 */
@@ -1357,7 +1445,7 @@
     }
 
     if (AF.Hand && AF.Hand.tick) AF.Hand.tick(dt);
-    if (AF.Demo && AF.Demo.active) AF.Demo.tick(dt, goal);
+    if (AF.Demo && AF.Demo.active) AF.Demo.tick(raw, goal);
     stepCamera(raw);
     if (optLabels.checked) updateLabels();
 
@@ -1367,6 +1455,8 @@
       UI.update(sim);
       syncButtons();
       refreshHint();
+      if (AF.Params) AF.Params.tick();
+      if (AF.Learn) AF.Learn.paint();
     }
 
     /* 背景通道 → 供玻璃做屏幕空间折射（先画通道，再画主画面，无延迟） */
@@ -1400,8 +1490,178 @@
     }
   }
 
+  /* -------------------------------------------------------------- 机械自检
+     AF.audit() 返回的是"画面一定不对"的硬伤清单，必须是 []。
+     AF.auditLayout() 按三轴包围盒判器材是否打架，必须是 []。 */
+  AF.audit = function () {
+    var bad = [];
+    var refrUsers = (AF.refr && AF.refr.users) || [];
+    var seenMat = {};
+
+    scene.traverse(function (o) {
+      if (!o.isMesh || !o.visible) return;
+      var m = o.material;
+      if (!m || m.visible === false) return;
+
+      // 缺法线 → 菲涅尔项 normalize(0)=NaN，玻璃整片变灰膜
+      if (o.geometry && !o.geometry.attributes.normal) {
+        bad.push("缺法线: " + (o.name || o.geometry.type));
+      }
+
+      // 玻璃/液体必须走预乘混合，且 diffuse 近黑
+      if (refrUsers.indexOf(m) >= 0) {
+        if (!seenMat[m.uuid]) {
+          seenMat[m.uuid] = true;
+          if (m.blending !== THREE.CustomBlending || m.blendSrc !== THREE.OneFactor ||
+              m.blendDst !== THREE.OneMinusSrcAlphaFactor) {
+            bad.push("玻璃未走预乘混合: " + m.type);
+          }
+          var mx = Math.max(m.color.r, m.color.g, m.color.b);
+          if (mx > 0.02) bad.push("玻璃 diffuse 不是近黑: " + m.type + " max=" + mx.toFixed(3));
+          if (m.clearcoat > 0.5) bad.push("clearcoat 过高: " + m.clearcoat);
+        }
+      }
+
+      // 不受光、无纹理、非加色的半透明壳盖在器皿上 = 一层灰膜。
+      // 气体材质（有 gasU）、带贴图的标签、加色混合的气泡/火焰都是合法写法，不参与判定。
+      if (m.isMeshBasicMaterial && m.transparent && m.colorWrite !== false && !o.userData.okUnlit) {
+        var isGas = !!(m.userData && m.userData.gasU);
+        if (!isGas && !m.map && m.blending !== THREE.AdditiveBlending && m.opacity > 0.02) {
+          bad.push("纯色填充壳: " + (o.name || o.geometry.type) + " alpha=" + m.opacity.toFixed(3));
+        }
+      }
+    });
+
+    scene.traverse(function (o) {
+      if (!o.isMesh || !o.material || !o.material.color) return;
+      var c = o.material.color;
+      if (Math.max(c.r, c.g, c.b) > 1.001) {
+        bad.push("颜色超过 1.0: " + (o.name || o.geometry.type) + " —— 检查是否漏了 AF.lin()");
+      }
+    });
+
+    // 离屏缓冲：尺寸必须乘 DPR，必须开 MSAA
+    if (AF.Post && AF.Post.debugTargets) {
+      var t = AF.Post.debugTargets();
+      var pr = renderer.getPixelRatio() || 1;
+      var cv = renderer.domElement;
+      if (t.scene) {
+        if (t.scene.width < Math.floor(cv.clientWidth * pr) - 2) {
+          bad.push("rtScene 尺寸 " + t.scene.width + "×" + t.scene.height + " 小于 CSS×DPR");
+        }
+        if (renderer.capabilities.isWebGL2 && t.scene.samples < 2) {
+          bad.push("rtScene.samples = " + t.scene.samples + " —— 渲进离屏缓冲后 MSAA 失效");
+        }
+      }
+    }
+
+    // 产物必须是零依赖的单文件
+    var reqs = performance.getEntriesByType("resource") || [];
+    for (var i = 0; i < reqs.length; i++) {
+      var n = reqs[i].name || "";
+      if (!/^(data:|blob:)/.test(n)) bad.push("外部请求: " + n.slice(0, 120));
+    }
+
+    return bad;
+  };
+
+  AF.auditLayout = function (opt) {
+    opt = opt || {};
+    var L = AF.app && AF.app.lab;
+    if (!L) return ["AF.app.lab 不存在"];
+
+    var allow = opt.allow || [
+      // 插在瓶口 / 瓶内的
+      ["sep", "flask"], ["sepStopper", "sep"], ["stopper", "flask"],
+      ["stopper", "sep"], ["sep", "delivery"],
+      ["stopper", "wash1"], ["stopper", "wash2"], ["stopper", "collect"], ["stopper", "prop"],
+      ["delivery", "flask"], ["delivery", "stopper"],
+      // 夹在铁架台上的
+      ["ring", "stand"], ["clamp", "stand"], ["gauze", "ring"], ["lamp", "gauze"],
+      // 灯帽盖在灯上
+      ["lamp", "lampCap"],
+      // 尾气漏斗倒扣在烧杯里
+      ["funnel", "beaker"],
+      // 用品平放在表面皿上
+      ["strips", "dish"],
+      // 软管接在器材上
+      ["hose", "flask"], ["hose", "wash1"], ["hose", "wash2"], ["hose", "collect"],
+      ["hose", "prop"], ["hose", "beaker"]
+    ];
+    var skipKeys = (opt.skip || ["root", "stand", "r2", "bench"]).concat(opt.extra || []);
+    var parts = opt.parts || { stand: ["base", "rod"] };
+
+    var skip = {};
+    allow.forEach(function (p) { skip[p[0] + "|" + p[1]] = 1; skip[p[1] + "|" + p[0]] = 1; });
+    skipKeys.forEach(function (k) { skip[k + "|" + k] = 1; });
+
+    // 只量"看得见的实体"：拾取代理（材质 visible:false）、粒子池（InstancedMesh）
+    // 和隐藏的子树都不算器材尺寸，否则包围盒会被撑大，判定失真。
+    scene.updateMatrixWorld();
+    function realBox(root) {
+      var b = new THREE.Box3();
+      (function walk(o) {
+        if (!o.visible) return;
+        if (o.isMesh && o.geometry && !o.isInstancedMesh && !o.userData.pick) {
+          var m = o.material;
+          if (m && m.visible !== false) {
+            if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+            b.union(o.geometry.boundingBox.clone().applyMatrix4(o.matrixWorld));
+          }
+        }
+        for (var i = 0; i < o.children.length; i++) walk(o.children[i]);
+      })(root);
+      return b;
+    }
+
+    var box = {}, grp = {};
+    Object.keys(L).forEach(function (k) {
+      var o = L[k];
+      if (!o || !o.isObject3D) return;
+
+      if (skipKeys.indexOf(k) >= 0) {
+        var want = parts[k];
+        if (!want) return;
+        o.traverse(function (c) {
+          if (!c.isMesh || want.indexOf(c.userData.auditPart) < 0) return;
+          var pb = realBox(c);
+          if (isFinite(pb.min.x) && isFinite(pb.max.x)) {
+            box[k + "." + c.userData.auditPart] = pb;
+            grp[k + "." + c.userData.auditPart] = k;
+          }
+        });
+        return;
+      }
+
+      var b = realBox(o);
+      if (!isFinite(b.min.x) || !isFinite(b.max.x)) return;
+      box[k] = b;
+      grp[k] = k;
+    });
+
+    var keys = Object.keys(box), bad = [];
+    for (var i = 0; i < keys.length; i++) {
+      for (var j = i + 1; j < keys.length; j++) {
+        var a = keys[i], b = keys[j];
+        if (skip[a + "|" + b]) continue;
+        if (grp[a] === grp[b]) continue;
+        if (box[a].intersectsBox(box[b])) {
+          bad.push(a + " ~ " + b +
+            "  x[" + box[a].min.x.toFixed(1) + "," + box[a].max.x.toFixed(1) + "] vs [" +
+            box[b].min.x.toFixed(1) + "," + box[b].max.x.toFixed(1) + "]" +
+            "  y[" + box[a].min.y.toFixed(1) + "," + box[a].max.y.toFixed(1) + "] vs [" +
+            box[b].min.y.toFixed(1) + "," + box[b].max.y.toFixed(1) + "]" +
+            "  z[" + box[a].min.z.toFixed(1) + "," + box[a].max.z.toFixed(1) + "] vs [" +
+            box[b].min.z.toFixed(1) + "," + box[b].max.z.toFixed(1) + "]");
+        }
+      }
+    }
+    return bad;
+  };
+
   window.__af = {
     AF: AF, sim: sim, vfx: vfx, lab: lab, scene: scene, camera: camera,
+    audit: AF.audit, auditLayout: AF.auditLayout,
     renderer: renderer, goal: goal, cam: cam, VIEWS: VIEWS,
     setView: function (n) { if (VIEWS[n]) jumpTo(VIEWS[n]); },
     act: AF.app.act,
@@ -1410,6 +1670,29 @@
       var n = Math.round(secs * 60);
       for (var i = 0; i < n; i++) stepWorld(1 / 60);
       UI.update(sim); refreshHint(); syncButtons();
+      if (AF.Modes) AF.Modes.update();
+    },
+    // 与真实帧循环同一套 dt 换算：raw 是墙上时间，AF.Speed 决定仿真走多快
+    tick: function (raw, n) {
+      n = n || 1;
+      for (var i = 0; i < n; i++) {
+        var dt = raw * (AF.Speed ? AF.Speed.value : 1);
+        var k = Math.max(1, Math.ceil(dt / 0.05));
+        for (var j = 0; j < k; j++) stepWorld(dt / k);
+        if (AF.Modes) AF.Modes.update();
+      }
+    },
+    // 把演示从头跑到尾（headless 验证用），返回每一镜的切换时刻
+    demoRun: function (maxSecs) {
+      var n = Math.round((maxSecs || 900) * 60), log = [], last = -1;
+      for (var i = 0; i < n && AF.Demo.active; i++) {
+        stepWorld(1 / 60);
+        AF.Demo.tick(1 / 60, goal);
+        if (AF.Hand && AF.Hand.tick) AF.Hand.tick(1 / 60);
+        stepCamera(1 / 60);
+        if (AF.Demo.idx !== last) { last = AF.Demo.idx; log.push(last + "@" + (i / 60).toFixed(1)); }
+      }
+      return { active: AF.Demo.active, idx: AF.Demo.idx, shots: log.join(" ") };
     },
     bench: function (n) {
       n = n || 60;
