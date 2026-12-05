@@ -80,7 +80,11 @@ node tools/build.mjs          # index.html + src + vendor → 实验.html
 |---|---|---|
 | 氯气的实验室制备与性质验证 | 仓库根目录 | `实验.html` |
 | 乙醛的银镜反应 | [`silver-mirror/`](silver-mirror/) | [`silver-mirror/乙醛的银镜反应.html`](silver-mirror/%E4%B9%99%E9%86%9B%E7%9A%84%E9%93%B6%E9%95%9C%E5%8F%8D%E5%BA%94.html) |
+| Fe(OH)₃ 胶体的制备与丁达尔效应 | [`feoh3-tyndall/`](feoh3-tyndall/) | [`feoh3-tyndall/FeOH3-丁达尔效应.html`](feoh3-tyndall/FeOH3-%E4%B8%81%E8%BE%BE%E5%B0%94%E6%95%88%E5%BA%94.html) |
 
 乙醛的银镜反应同样由 [chemlab-experiment](https://github.com/yulia02221/chemlab-experiment) skill 构建，
 单文件、零外部依赖；实验词条见 [`silver-mirror/spec.md`](silver-mirror/spec.md)，
 自验三件套（`AF.audit()` / `AF.auditLayout()` / `AF.Micro.check()`）均为空。
+
+Fe(OH)₃ 胶体的制备与丁达尔效应同样由该 skill 构建，单文件、零外部依赖；
+实验词条见 [`feoh3-tyndall/spec.md`](feoh3-tyndall/spec.md)，自验三件套同样均为空。
