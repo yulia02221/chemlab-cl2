@@ -73,3 +73,14 @@ node tools/build.mjs          # index.html + src + vendor → 实验.html
 ## 制作方式
 
 由 [chemlab-experiment](https://github.com/yulia02221/chemlab-experiment) skill 构建。
+
+## 其他实验
+
+| 实验 | 位置 | 产物（双击即开） |
+|---|---|---|
+| 氯气的实验室制备与性质验证 | 仓库根目录 | `实验.html` |
+| 乙醛的银镜反应 | [`silver-mirror/`](silver-mirror/) | [`silver-mirror/乙醛的银镜反应.html`](silver-mirror/%E4%B9%99%E9%86%9B%E7%9A%84%E9%93%B6%E9%95%9C%E5%8F%8D%E5%BA%94.html) |
+
+乙醛的银镜反应同样由 [chemlab-experiment](https://github.com/yulia02221/chemlab-experiment) skill 构建，
+单文件、零外部依赖；实验词条见 [`silver-mirror/spec.md`](silver-mirror/spec.md)，
+自验三件套（`AF.audit()` / `AF.auditLayout()` / `AF.Micro.check()`）均为空。
